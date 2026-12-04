@@ -1025,7 +1025,6 @@ b601be37 = 1c86a22e mip=3 exact=1 chain=1 | 5c7ab098 mip=2 exact=1 chain=0 | 689
 b69c93dc = 86fd19a4 mip=1 exact=1 chain=1 | 87ec0f81 mip=2 exact=1 chain=1
 b69d1e56 = 091d7144 mip=2 exact=1 chain=0 | 60b7746b mip=3 exact=1 chain=0 | 7b1ad9c2 mip=1 exact=1 chain=0
 b6e42e44 = 77f8c368 mip=3 exact=1 chain=0 | be2b3426 mip=1 exact=1 chain=1 | cb83924d mip=5 exact=1 chain=1 | dad41e5d mip=2 exact=1 chain=0
-b76a23ec = 187648b8 mip=1 exact=1 chain=0 | 528cf2c1 mip=1 exact=1 chain=0 | 5b31a82f mip=1 exact=1 chain=1 | 6f668fb1 mip=4 exact=1 chain=1 | fc3f14b4 mip=2 exact=1 chain=0
 b7e4650b = 492b3ecb mip=3 exact=1 chain=1 | 778c2912 mip=4 exact=1 chain=1 | 8de75753 mip=1 exact=1 chain=0
 b8066eea = 5baceca2 mip=1 exact=1 chain=0 | fa7c92b5 mip=2 exact=1 chain=1
 b842d083 = 78eee470 mip=5 exact=1 chain=1 | bbc03b37 mip=1 exact=1 chain=1 | dd18072b mip=2 exact=1 chain=0 | e577a0e2 mip=3 exact=1 chain=0
@@ -1434,3 +1433,4 @@ ff618d2a = 0738b574 mip=2 exact=1 chain=1 | 22226a2c mip=1 exact=1 chain=0 | 63c
 ff861b93 = 2e3f8c57 mip=3 exact=1 chain=0 | 43306e6e mip=2 exact=1 chain=0 | 4f0fdad2 mip=1 exact=1 chain=0
 ffa23d0c = 5483d0d1 mip=1 exact=1 chain=0 | b49b048b mip=2 exact=1 chain=1
 degenerate = 073907f0 0bce9173 0f494191 138ab1d0 15c947e2 15f5a1c4 19da72db 1a7f72e4 1e84c61c 2af680b8 2c7d8874 2ce0cd24 3629aadb 3f0311e4 520565d2 5453b89b 5d1ccdb9 673fda2d 69f515d7 74b70543 79dcaf06 859a4610 86e6d9e1 8ac90afe a2646639 a53ad2fe ae4bb526 c1161df7 c1d1ce93 c262bbe4 d2162f65 dbdf7a08 dd5bfd8d e3f97a1a e9bb7130 eacfd723 fb1e2be7
+retracted b76a23ec = 187648b8 528cf2c1 5b31a82f 6d1f86d0 6f668fb1 fc3f14b4
