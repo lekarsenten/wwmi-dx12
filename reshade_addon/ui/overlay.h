@@ -40,7 +40,9 @@ void DrawStoppedNotice(reshade::api::effect_runtime* runtime);
 // Overlay controls that carry their id: "H20. label". Shared with the module panels and the RT module's section.
 bool NCheckbox(const char* id, const char* label, bool* v);
 bool NButton(const char* id, const char* label);
-bool NSliderInt(const char* id, const char* label, int* v, int lo, int hi, const char* fmt = "%d");
+bool NSliderInt(const char* id, const char* label, int* v, int lo, int hi, const char* fmt = "%d",
+    bool label_inside = false);
 bool NSliderFloat(const char* id, const char* label, float* v, float lo, float hi, const char* fmt = "%.3f");
+void NHint(const char* text); // the description of the control drawn last, shown while it is hovered
 bool NInputInt(const char* id, const char* label, int* v);
 bool NInputText(const char* id, const char* label, char* v, size_t n, ImGuiInputTextFlags f = 0);

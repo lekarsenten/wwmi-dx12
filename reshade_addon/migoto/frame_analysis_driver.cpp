@@ -107,7 +107,8 @@ void AnalyseFrameStopAtBoundary()
 {
     if (!G->analyse_frame) return;
 
-    if (!g_log_only && (G->def_analyse_options & FrameAnalysisOptions::HOLD) && G->analyse_frame_no < g_frames) {
+    if (!g_log_only && (G->def_analyse_options & FrameAnalysisOptions::HOLD) &&
+        G->analyse_frame_no < (unsigned)g_frames) {
         G->analyse_frame_no++;
     } else {
         G->analyse_frame = false;
@@ -209,6 +210,12 @@ bool FrameAnalysisWantGameDraw(bool claimed, bool char_band)
     if (!G->analyse_frame) return false;
     if (!g_char_only) return true; // theirs' native behaviour: the whole frame
     return claimed || char_band;
+}
+
+bool FrameAnalysisWantGameDispatch(bool char_data)
+{
+    if (!G->analyse_frame) return false;
+    return !g_char_only || char_data;
 }
 
 void FrameAnalysisAfterDraw(bool compute, DrawCallInfo* call_info, unsigned long long vs_hash,

@@ -2,6 +2,7 @@
 #include <imgui.h>
 #include "../ui/overlay.h"
 #include "../ui/panel_registry.h"
+#include "../core/utils.h"
 #include "perf_monitor.h"
 #include "profiler.h"
 #include <cstdint>
@@ -49,10 +50,9 @@ static void DrawPerformanceDetails(const PerfFigures& s)
         ImGui::EndTable();
     }
     ImGui::PopTextWrapPos();
-    ImGui::Text("Busiest thread %u: %.2f ms a frame; %.2f ms over the %d threads the add-on ran on", s.cpu_busiest_tid,
-        s.cpu_busiest_ms, s.cpu_all_ms, s.cpu_threads);
-    ImGui::TextDisabled(
-        "Measuring costs %.2f ms a frame over all threads, left out of the figures above.", s.timers_ms);
+    ImGui::Text("Busiest thread %u: %.2f ms a frame; %.2f ms over %d threads", s.cpu_busiest_tid, s.cpu_busiest_ms,
+        s.cpu_all_ms, s.cpu_threads);
+    ImGui::TextDisabled("Measuring: %.2f ms a frame, not counted above.", s.timers_ms);
     if (ImGui::TreeNode("Every measured step")) {
         ImGui::PushTextWrapPos(-1.0f);
         if (ImGui::BeginTable(
@@ -96,24 +96,23 @@ static void DrawPerformanceSummary()
         ImGui::TextDisabled("Measuring...");
     } else {
         const PerfFigures& s = g_perf.Shown();
-        ImGui::Text("Frame rate: %.0f FPS (slowest frame %.0f FPS)", s.fps, s.slowest_fps);
-        ImGui::Text("Add-on on the processor: %.2f ms a frame -- without it, up to %.0f FPS more", s.cpu_busiest_ms,
+        ImGui::Text("Frame rate: %.0f FPS (slowest %.0f)", s.fps, s.slowest_fps);
+        ImGui::Text("Addon, processor: %.2f ms a frame (costs up to %.0f FPS)", s.cpu_busiest_ms,
             PerfFpsGain(s.frame_ms, s.cpu_busiest_ms));
         if (s.gpu_read)
-            ImGui::Text("Add-on on the graphics card: %.2f ms a frame -- without it, up to %.0f FPS more", s.gpu_ms,
+            ImGui::Text("Addon, graphics card: %.2f ms a frame (costs up to %.0f FPS)", s.gpu_ms,
                 PerfFpsGain(s.frame_ms, s.gpu_ms));
         else
-            ImGui::TextDisabled("Add-on on the graphics card: no reading yet");
+            ImGui::TextDisabled("Addon, graphics card: no reading yet");
     }
     if (g_perf.HaveMemory()) {
-        constexpr double GiB = 1024.0 * 1024.0 * 1024.0;
         const PerfMemory& m = g_perf.MemoryNow();
         const PerfMemory& pk = g_perf.MemoryPeak();
         ImGui::TextColored(MemoryColour(m.vram_used, m.vram_budget),
-            "Video memory: %.1f of %.1f GiB (%.0f%%), highest %.1f GiB", m.vram_used / GiB, m.vram_budget / GiB,
-            m.vram_budget ? 100.0 * (double)m.vram_used / (double)m.vram_budget : 0.0, pk.vram_used / GiB);
-        ImGui::Text("Shared memory (system memory the graphics card uses): %.1f GiB", m.shared_used / GiB);
-        ImGui::Text("Game memory: %.1f GiB", m.game_private / GiB);
+            "Video memory: %.1f of %.1f GiB (%.0f%%), peak %.1f", m.vram_used / kGiB, m.vram_budget / kGiB,
+            m.vram_budget ? 100.0 * (double)m.vram_used / (double)m.vram_budget : 0.0, pk.vram_used / kGiB);
+        ImGui::Text("Shared memory: %.1f GiB", m.shared_used / kGiB);
+        ImGui::Text("Game memory: %.1f GiB", m.game_private / kGiB);
     }
 }
 
@@ -122,18 +121,16 @@ void DrawPerfPanel()
     ImGui::Separator();
     {
         bool perf = g_prof_enabled;
-        if (NCheckbox(
-                "A17", "Performance monitor: what the add-on costs, live (measuring costs a little itself)", &perf))
-            g_prof_enabled = perf;
+        if (NCheckbox("A17", "Performance monitor", &perf)) g_prof_enabled = perf;
     }
     if (g_prof_enabled) {
         DrawPerformanceSummary();
         if (g_perf.ReportRunning())
-            ImGui::TextColored({ 1, 1, 0, 1 }, "Recording the report: %.0f s left", g_perf.ReportSecondsLeft());
-        else if (NButton("A18", "Save a 10-second performance report next to wwmi_dx12_addon.log"))
+            ImGui::TextColored({ 1, 1, 0, 1 }, "Recording: %.0f s left", g_perf.ReportSecondsLeft());
+        else if (NButton("A18", "Save a 10 s report (next to wwmi_dx12_addon.log)"))
             g_perf.RequestReport();
         if (!g_perf.LastReport().empty()) ImGui::TextDisabled("Saved: %s", g_perf.LastReport().c_str());
-        if (g_perf.HaveShown() && ImGui::CollapsingHeader("Performance details"))
+        if (g_perf.HaveShown() && ImGui::CollapsingHeader("Details"))
             DrawPerformanceDetails(g_perf.Shown());
     }
 }

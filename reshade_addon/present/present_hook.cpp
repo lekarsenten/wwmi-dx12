@@ -43,6 +43,8 @@
 #include "../textures/tex_readback.h"
 #include "../textures/tex_ref_take.h"
 #include "../mods/mod_set.h"
+#include "../draw/draw_sectex.h"
+#include "../rabbitfx/weather_follow.h"
 
 FrameSync g_frames;
 PresentLog g_present_log;
@@ -54,13 +56,19 @@ FrameStepper g_frame_step;
 
 namespace {
 
-bool GameKeyDown(int vk)
+bool GameFocused()
 {
     DWORD pid = 0;
     if (HWND fg = GetForegroundWindow()) GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+bool GameKeyDown(int vk)
+{
+    const bool focused = GameFocused();
     const bool mods =
         ((GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU)) & 0x8000) != 0;
-    return pid == GetCurrentProcessId() && !mods && (GetAsyncKeyState(vk) & 0x8000) != 0;
+    return focused && !mods && (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
 } // namespace
@@ -97,6 +105,7 @@ void FrameStepper::OnPresent(command_queue* queue, swapchain* sc)
     const uint32_t game_tid = g_frames.game_submit_tid.load(std::memory_order_relaxed);
     const bool other_thread = g_present_toggles.frame_end_step && game_tid && game_tid != me;
     g_frames.frame_end_armed.store(other_thread, std::memory_order_relaxed);
+    PortApi::SetRedrawInputs(other_thread);
     if (other_thread != other_thread_) {
         other_thread_ = other_thread;
         logger::write("FRAMESTEP: presents come from %s thread -- the per-frame step runs at %s",
@@ -160,6 +169,7 @@ void FrameStepper::OnPresent(command_queue* queue, swapchain* sc)
     }
     VerboseTick();
     if (g_addon.disabled) {
+        g_watchdogs.StallTick(GameFocused());
         DrainModSets();
         return;
     }
@@ -203,6 +213,8 @@ void FrameStepper::Step(command_queue* queue, swapchain* sc, bool at_present)
     g_mod_textures_load.Tick();
     g_tex_replace.Tick((ID3D12CommandQueue*)queue->get_native());
     g_tex_budget.Tick();
+    g_weather.Tick(g_settings.match_weather, g_settings.weather_transition_s);
+    g_section_textures.SweepCarry();
     g_tex_encode_test.Tick((ID3D12CommandQueue*)queue->get_native());
     g_tex_encoder.Tick();
     if (g_draw_toggles.wwmi_geom) {

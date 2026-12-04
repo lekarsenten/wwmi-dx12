@@ -19,14 +19,12 @@
 #define WWMI_DEBUG_VAR inline
 #endif
 
-inline bool g_debug = false; // diagnostics + logging master (overlay A2)
-inline int g_log_verbosity = 2; // 1 events/errors, 2 +info
-// The logger's level is the verbosity while debug is on, else 0. Set the three only through this.
-inline void SetDiagnostics(bool on, int verbosity)
+inline bool g_debug = false; // diagnostics + logging master (overlay A2, ini debug 1 or 2)
+// The logger's level is 2 while debug is on, else 0. Set the two only through this.
+inline void SetDiagnostics(bool on)
 {
     g_debug = on;
-    g_log_verbosity = verbosity;
-    logger::set_level(on ? (verbosity > 2 ? 2 : verbosity) : 0);
+    logger::set_level(on ? 2 : 0);
 }
 
 // The verbose capture (debug overlay button): level 3 and no rate limit until the frame it ends at.
@@ -41,7 +39,7 @@ inline void VerboseTick()
 {
     if (!logger::unlimited() || g_frame_id < g_verbose_until.load(std::memory_order_relaxed)) return;
     logger::set_unlimited(false);
-    SetDiagnostics(g_debug, g_log_verbosity);
+    SetDiagnostics(g_debug);
 }
 
 // Bumped by the overlay's re-arm button so each bounded probe resets its statics and captures HERE.

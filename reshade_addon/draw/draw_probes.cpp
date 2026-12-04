@@ -1,6 +1,7 @@
 // draw_probes.cpp -- the draw path's debug-only lines (g_debug, most armed by ProbeArm). Nothing here changes
 // what is drawn. See draw_parts.h.
 #include "../addon_common.h"
+#include "../core/fnv.h"
 #include "../instrumentation/removal_pin.h"
 #include "../mods/character_recognition.h"
 #include "../hooks/resource_tracker.h"
@@ -76,7 +77,7 @@ void DrawProbesClaim(DrawContext& ctx)
         cmd_list->get_private_data(s_iid_ps_hash, &ps_hash);
         const int md = dc.mc->mod_id;
         const int ci = dc.mc->comp_idx;
-        const uint64_t k = (vs_hash ^ (ps_hash * 1099511628211ULL)) ^ ((uint64_t)(uint32_t)CompKey(md, ci) << 40);
+        const uint64_t k = (vs_hash ^ (ps_hash * kFnv64Prime)) ^ ((uint64_t)(uint32_t)CompKey(md, ci) << 40);
         const unsigned epoch = g_diag_epoch.load(std::memory_order_relaxed);
         thread_local std::unordered_set<uint64_t> t_seen;
         thread_local unsigned t_epoch = ~0u;
@@ -152,7 +153,7 @@ void DrawProbesPasses(DrawContext& ctx)
             cmd_list->get_private_data(s_iid_ps_hash, &pprobe);
             const CmdRT& rt = draw_rt;
             const uint64_t k =
-                vs_hash ^ (pprobe * 1099511628211ULL) ^ ((uint64_t)first_index << 1) ^ ((uint64_t)index_count << 20);
+                vs_hash ^ (pprobe * kFnv64Prime) ^ ((uint64_t)first_index << 1) ^ ((uint64_t)index_count << 20);
             const bool fresh = ProbeArmed() && DiagOnce("DEPTHPASS-PROBE", (int)(k ^ (k >> 32)));
             // rtv=0 + dsv=1 => DEPTH-ONLY pass (shadow caster / prepass) = the pass we're hunting.
             if (fresh)

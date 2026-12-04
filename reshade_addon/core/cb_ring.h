@@ -50,7 +50,8 @@ struct CbRing {
         made.store(true, std::memory_order_release);
         return true;
     }
-    uint8_t* Take(uint64_t* out_va, ID3D12Resource** out_res = nullptr)
+    uint8_t* Take(uint64_t* out_va, ID3D12Resource** out_res = nullptr) { return TakeSlots(1, out_va, out_res); }
+    uint8_t* TakeSlots(uint32_t n, uint64_t* out_va, ID3D12Resource** out_res = nullptr)
     {
         std::lock_guard<std::mutex> l(mtx);
         const uint64_t now = GpuStamp(); // 0 = never written
@@ -60,18 +61,23 @@ struct CbRing {
                 retired.pop_back();
             } else
                 ++i;
-        if (!cur.res) return nullptr;
-        if (next >= cur.slots) next = 0;
-        const uint32_t blk = next / kBlock;
-        if (next % kBlock == 0 && cur.tag[blk] && !GpuPassed(cur.tag[blk])) {
+        if (!cur.res || !n) return nullptr;
+        if (next + n > cur.slots) next = 0;
+        bool grow = n > cur.slots;
+        for (uint32_t s = next; !grow && s < next + n; ++s)
+            grow = s % kBlock == 0 && cur.tag[s / kBlock] && !GpuPassed(cur.tag[s / kBlock]);
+        if (grow) {
+            uint32_t slots = cur.slots * 2;
+            while (slots < n) slots *= 2;
             Buf g;
-            if (!Make(g, cur.slots * kSlot * 2)) return nullptr;
+            if (!Make(g, slots * kSlot)) return nullptr;
             retired.push_back({ cur.res, now });
             cur = std::move(g);
             next = 0;
         }
-        cur.tag[next / kBlock] = now;
-        const uint32_t off = next++ * kSlot;
+        for (uint32_t b = next / kBlock; b <= (next + n - 1) / kBlock; ++b) cur.tag[b] = now;
+        const uint32_t off = next * kSlot;
+        next += n;
         *out_va = cur.res->GetGPUVirtualAddress() + off;
         if (out_res) *out_res = cur.res.Get();
         return cur.ptr + off;

@@ -29,6 +29,7 @@
 #include "../migoto/dx12_context_impl.h"
 #ifdef WWMI_DEBUG
 #include "../instrumentation/opacity_watch.h"
+#include "../instrumentation/debug_pipe.h" // DebugPipe::Listening -- the small-mesh sightings K7 reads
 #endif
 
 using namespace reshade::api;
@@ -56,6 +57,7 @@ bool RunDrawShaderOverrides(const DrawArgs& da, std::optional<PortApi::EngineSco
         t_cur_ps_hash = draw_ps_h; // for the bare ps/vs filter operand
         uint64_t draw_gs_h = 0;
         cmd_list->get_private_data(s_iid_gs_hash, &draw_gs_h);
+        if (ShaderOverridesNone(vs_hash, draw_ps_h, draw_gs_h)) return false;
         const uint64_t vs_ini = AliasShaderHash(vs_hash);
         const uint64_t ps_ini = AliasShaderHash(draw_ps_h);
         const uint64_t gs_ini = AliasShaderHash(draw_gs_h);
@@ -104,39 +106,42 @@ bool RunDrawShaderOverrides(const DrawArgs& da, std::optional<PortApi::EngineSco
     return false;
 }
 
-static int PickSharedRangeSlot(command_list* cmd_list, uint32_t first_index, uint32_t index_count, int dflt)
+uint32_t DrawMesh::DrawnHash(const DrawArgs& da)
+{
+    Bound(da.cmd_list);
+    if (!Complete()) return 0;
+    if (hashed) return hash;
+    hash = IbHash::Lookup(ib, (uint32_t)(ib_va - ib->GetGPUVirtualAddress()), (da.first_index + da.index_count) * idx_bytes,
+        idx_bytes, vb, (uint32_t)(vb_va - vb->GetGPUVirtualAddress()), vb_stride, /*grow*/ true);
+    hashed = true;
+    return hash;
+}
+
+uint32_t DrawMesh::HashTo(uint32_t index_end) const
+{
+    if (!Complete() || !index_end) return 0;
+    return IbHash::Lookup(ib, (uint32_t)(ib_va - ib->GetGPUVirtualAddress()), index_end * idx_bytes, idx_bytes, vb,
+        (uint32_t)(vb_va - vb->GetGPUVirtualAddress()), vb_stride);
+}
+
+static int PickSharedRangeSlot(
+    command_list* cmd_list, DrawMesh& mesh, uint32_t first_index, uint32_t index_count, int dflt)
 {
     const std::vector<int>* sh = Comps().SharedSlots(first_index, index_count);
     if (!sh) return dflt;
     const std::vector<int>& cands = *sh;
-    ID3D12Resource* ibr = nullptr;
-    ID3D12Resource* vbr = nullptr;
-    uint64_t ibva = 0;
-    uint64_t vbva = 0;
-    uint32_t idxb = 2;
-    uint32_t vstride = 0;
-    {
-        auto& st = g_command_lists.Gfx(cmd_list);
-        ibr = st.ib.res;
-        ibva = st.ib.va;
-        if (st.ib.index_bytes) idxb = st.ib.index_bytes;
-        vbr = st.vb[0].res;
-        vbva = st.vb[0].va;
-        vstride = st.vb[0].stride;
-    }
+    const DrawMesh& bound = mesh.Bound(cmd_list);
     CharVbOrigin origin;
-    if (vbva && g_recognition.CharMeshOrigin(vbva, &origin) && origin.ns_hash)
+    if (bound.vb_va && g_recognition.CharMeshOrigin(bound.vb_va, &origin) && origin.ns_hash)
         for (int s : cands)
             if (Mods().At(Comps().At(s).mod_id).ns_hash == origin.ns_hash) return s;
-    if (!ibr || !vbr || !vstride) return dflt;
-    const uint32_t iboff = (uint32_t)(ibva - ibr->GetGPUVirtualAddress());
-    const uint32_t vboff = (uint32_t)(vbva - vbr->GetGPUVirtualAddress());
+    if (!bound.Complete()) return dflt;
     for (int s : cands) {
         const int md = Comps().At(s).mod_id;
         const WwmiMod::Component* wc = Mods().Comp(md, Comps().At(s).comp_idx);
         if (!wc || !wc->ib_hash) continue;
         const uint32_t max_end = Mods().IndexEnd(md, wc->ib_hash);
-        if (max_end && IbHash::Lookup(ibr, iboff, max_end * idxb, idxb, vbr, vboff, vstride) == wc->ib_hash) {
+        if (max_end && bound.HashTo(max_end) == wc->ib_hash) {
             if (g_debug && DiagChanged("SHAREDRANGE", (int)(first_index ^ index_count), (unsigned long long)s))
                 logger::write(
                     "SHAREDRANGE first=%u count=%u: %zu mods declare this range; the index buffer names mod %d comp %d",
@@ -251,13 +256,14 @@ bool RunSmallMeshOverrides(const DrawArgs& da)
         : vb_off < 0                                     ? "base vertex before the buffer"
                                                          : nullptr;
 #ifdef WWMI_DEBUG
-    if (refused) SmallMeshSeen(da, vbr, vbva, vstride, vsize, refused, 0);
+    const bool sightings = g_debug || DebugPipe::Listening();
+    if (refused && sightings) SmallMeshSeen(da, vbr, vbva, vstride, vsize, refused, 0);
 #endif
     if (refused) return false;
     const uint32_t ib_off = (uint32_t)(ibva - ibr->GetGPUVirtualAddress()) + da.first_index * idxb;
     const uint32_t got = IbHash::LookupSmall(ibr, ib_off, da.index_count * idxb, idxb, vbr, (uint32_t)vb_off, vstride);
 #ifdef WWMI_DEBUG
-    SmallMeshSeen(da, vbr, vbva, vstride, vsize, got ? "hash" : "pending or not hashed", got);
+    if (sightings) SmallMeshSeen(da, vbr, vbva, vstride, vsize, got ? "hash" : "pending or not hashed", got);
 #endif
     if (!got) return false;
     if (got == kMenuBackdropMesh) {
@@ -293,7 +299,7 @@ std::optional<bool> ClaimDraw(DrawContext& ctx)
     const CmdRT& draw_rt = da.draw_rt;
     if (Comps().Loaded() && g_draw_toggles.merged_bone_cb) {
         int mc_slot = Comps().SlotOf(first_index, index_count);
-        if (mc_slot >= 0) mc_slot = PickSharedRangeSlot(cmd_list, first_index, index_count, mc_slot);
+        if (mc_slot >= 0) mc_slot = PickSharedRangeSlot(cmd_list, ctx.mesh, first_index, index_count, mc_slot);
         const bool skip_any = g_recognition.SkipVbHashAny();
         const bool model_any = g_recognition.ModelHashAny();
         const bool hash_it = g_debug || g_draw_toggles.ibhash_suppress || skip_any || model_any;
@@ -324,31 +330,20 @@ std::optional<bool> ClaimDraw(DrawContext& ctx)
 #endif
             }
             if (hash_it && skinned) {
-                ID3D12Resource* ibr = nullptr;
-                ID3D12Resource* vbr = nullptr;
-                uint64_t ibva = 0;
-                uint64_t vbva = 0;
-                uint32_t idxb = 2;
-                uint32_t vstride = 0;
-                {
-                    auto& st = g_command_lists.Gfx(cmd_list);
-                    ibr = st.ib.res;
-                    ibva = st.ib.va;
-                    if (st.ib.index_bytes) idxb = st.ib.index_bytes;
-                    vbr = st.vb[0].res;
-                    vbva = st.vb[0].va;
-                    vstride = st.vb[0].stride;
-                }
-                if (ibr && vbr && vstride) {
-                    uint32_t iboff = (uint32_t)(ibva - ibr->GetGPUVirtualAddress());
-                    uint32_t vboff = (uint32_t)(vbva - vbr->GetGPUVirtualAddress());
-                    uint32_t ib_bytes =
-                        (first_index + index_count) * idxb; // drawn extent (single-section LOD = full LOD IB)
-                    // Lookup is a cached hash-map hit per (vb bind VA) after the first async compute -> per-draw cheap.
-                    uint32_t got = IbHash::Lookup(ibr, iboff, ib_bytes, idxb, vbr, vboff, vstride, /*grow*/ true);
+                const DrawMesh& mesh = ctx.mesh.Bound(cmd_list);
+                if (mesh.Complete()) {
+                    const uint32_t ib_bytes =
+                        (first_index + index_count) * mesh.idx_bytes; // drawn extent (single-section LOD = full LOD IB)
+                    const uint32_t vstride = mesh.vb_stride;
+                    uint32_t got = ctx.mesh.DrawnHash(da);
                     if (got && model_any) g_recognition.NoteModelDrawn(got);
-                    std::shared_ptr<const std::unordered_set<uint32_t>> skip_vbhash;
-                    if (got && skip_any) skip_vbhash = g_recognition.SkipVbHashes();
+                    thread_local uint32_t t_skip_gen = 0;
+                    thread_local std::shared_ptr<const std::unordered_set<uint32_t>> t_skip;
+                    const std::unordered_set<uint32_t>* skip_vbhash = nullptr;
+                    if (got && skip_any) {
+                        if (g_recognition.SkipVbHashGen() != t_skip_gen) t_skip = g_recognition.SkipVbHashes(&t_skip_gen);
+                        skip_vbhash = t_skip.get();
+                    }
                     if (g_debug && skip_any &&
                         DiagOnce("SKIPONLY-SEEN", (int)((first_index * 31u + index_count) ^ (got ? 0x40000000u : 0u))))
                         logger::write(
@@ -492,25 +487,9 @@ std::optional<bool> ClaimDraw(DrawContext& ctx)
                 if (has_ib_ref) {
                     ib_expect = wc2->ib_hash;
                     const uint32_t max_end = Mods().IndexEnd(md, wc2->ib_hash);
-                    ID3D12Resource* ibr = nullptr;
-                    ID3D12Resource* vbr = nullptr;
-                    uint64_t ibva = 0;
-                    uint64_t vbva = 0;
-                    uint32_t idxb = 2;
-                    uint32_t vstride = 0;
-                    {
-                        auto& st = g_command_lists.Gfx(cmd_list);
-                        ibr = st.ib.res;
-                        ibva = st.ib.va;
-                        if (st.ib.index_bytes) idxb = st.ib.index_bytes;
-                        vbr = st.vb[0].res;
-                        vbva = st.vb[0].va;
-                        vstride = st.vb[0].stride;
-                    }
-                    if (ibr && vbr && max_end && vstride) {
-                        uint32_t iboff = (uint32_t)(ibva - ibr->GetGPUVirtualAddress());
-                        uint32_t vboff = (uint32_t)(vbva - vbr->GetGPUVirtualAddress());
-                        ib_got = IbHash::Lookup(ibr, iboff, max_end * idxb, idxb, vbr, vboff, vstride);
+                    const DrawMesh& bound = ctx.mesh.Bound(cmd_list);
+                    if (bound.Complete() && max_end) {
+                        ib_got = bound.HashTo(max_end);
                         char_ib = (ib_got == wc2->ib_hash);
                     }
                 }

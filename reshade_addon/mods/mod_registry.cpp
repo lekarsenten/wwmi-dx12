@@ -16,6 +16,27 @@
 #include "mod_set.h"
 
 
+static bool ReadsPsCb(const std::wstring& ns)
+{
+    bool hit = false;
+    PortApi::ForEachSectionInNs(
+        ns.c_str(),
+        [](const wchar_t* fq, void* user) {
+            if (*static_cast<bool*>(user)) return;
+            PortApi::ForEachSectionLine(
+                fq,
+                [](const wchar_t* line, void* user2) {
+                    bool& found = *static_cast<bool*>(user2);
+                    const wchar_t* eq = wcschr(line, L'=');
+                    for (const wchar_t* p = eq ? eq + 1 : L""; *p && !found; ++p)
+                        found = _wcsnicmp(p, L"ps-cb", 5) == 0;
+                },
+                user);
+        },
+        &hit);
+    return hit;
+}
+
 int ModRegistry::IdOfNs(const std::wstring& ns) const
 {
     auto it = by_ns_.find(ns);
@@ -118,6 +139,8 @@ void ModRegistry::Build()
                 by_ns_hash_[gm.ns_hash] = mod_id;
                 gm.det_slot = PortApi::VarSlotNs(gm.wcl_ns.c_str(), L"object_detected");
             }
+            if (!gm.wcl_ns.empty()) gm.enabled_slot = PortApi::VarSlotNs(gm.wcl_ns.c_str(), L"mod_enabled");
+            gm.reads_ps_cb = !gm.wcl_ns.empty() && ReadsPsCb(gm.wcl_ns);
             for (auto& c : units_[mod_id].mod.comps) {
                 MergedComp mc;
                 mc.mod_id = mod_id;
@@ -127,9 +150,9 @@ void ModRegistry::Build()
                 mc.remap_size = 0;
                 Comps().All().push_back(mc);
             }
-            logger::write("WwmiGeom: geometry unit #%d ns='%ls' guid=%d '%ls' (%zu comps) fwdmap=%ls", mod_id,
-                units_[mod_id].wcl_ns.c_str(), units_[mod_id].mod.object_guid, units_[mod_id].mod.dir.c_str(),
-                units_[mod_id].mod.comps.size(), units_[mod_id].fwdmap.c_str());
+            logger::write("WwmiGeom: geometry unit #%d ns='%ls' guid=%d '%ls' (%zu comps) fwdmap=%ls reads_ps_cb=%d",
+                mod_id, units_[mod_id].wcl_ns.c_str(), units_[mod_id].mod.object_guid, units_[mod_id].mod.dir.c_str(),
+                units_[mod_id].mod.comps.size(), units_[mod_id].fwdmap.c_str(), (int)units_[mod_id].reads_ps_cb);
         }
     }
     if (!units_.empty()) {

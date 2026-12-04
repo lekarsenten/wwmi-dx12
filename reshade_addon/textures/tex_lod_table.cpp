@@ -1,5 +1,6 @@
 // The LOD cache's table: each low's entry for the lock-free lookups. See tex_lod.h.
 #include "tex_lod_internal.h"
+#include <memory>
 
 TexLodCache g_tex_lod;
 
@@ -63,6 +64,7 @@ void TexLodCache::TabSet(uint32_t low, const Entry* e)
             tb->s[i].low.store(low, std::memory_order_release);
             ++tab_used_;
         }
+        tab_gen_.fetch_add(1, std::memory_order_acq_rel);
         return;
     }
 }
@@ -139,12 +141,34 @@ uint32_t TexLodCache::ExactHigh(const Entry* e)
     return e && e->exact ? e->highs.front() : 0;
 }
 
+namespace {
+struct LookupMemo {
+    uint32_t hash = 0;
+    uint32_t gen = 0;
+    uint32_t target = 0;
+    bool resemblance = false;
+    bool valid = false;
+};
+constexpr size_t kLookupMemoSlots = 1024;
+thread_local std::unique_ptr<LookupMemo[]> t_lookup_memo;
+}
+
 uint32_t TexLodCache::Lookup(uint32_t hash) const
 {
     if (g_tex_toggles.lod_alias_off) return 0;
+    const bool resemblance = g_settings.texlod_resemblance;
+    const uint32_t gen = tab_gen_.load(std::memory_order_acquire);
+    if (!t_lookup_memo) t_lookup_memo = std::make_unique<LookupMemo[]>(kLookupMemoSlots);
+    LookupMemo& m = t_lookup_memo[(hash * 2654435761u) >> 22];
+    if (m.valid && m.hash == hash && m.gen == gen && m.resemblance == resemblance) return m.target;
     const Entry* e = EntryOf(hash); // no lock: see tab_
-    if (!e || e->exact) return ExactHigh(e);
-    return g_settings.texlod_resemblance && e->highs.size() == 1 ? e->highs.front() : 0;
+    uint32_t target = 0;
+    if (!e || e->exact)
+        target = ExactHigh(e);
+    else if (resemblance && e->highs.size() == 1)
+        target = e->highs.front();
+    m = LookupMemo{ hash, gen, target, resemblance, true };
+    return target;
 }
 
 uint32_t TexLodCache::Known(uint32_t hash) const

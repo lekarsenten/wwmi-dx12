@@ -2,9 +2,11 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 #include <reshade.hpp>
 #include "dxil_psv.h"
 
@@ -46,7 +48,7 @@ public:
     void SetUidVariant(uint64_t pso, uint32_t target, uint64_t variant);
     // The ps-tN its pixel shader may read, bit r for t0..t63 (DxilSrvRegs::reads), lock-free; all set when unknown.
     uint64_t PsReadMask(uint64_t pso);
-    // A copy of the set for `pso` / stage ('p' or 'v'), under the guard; an unparsed default when unknown.
+    // A copy of the set for `pso` / stage ('p' or 'v'), lock-free; an unparsed default when unknown.
     DxilSrvRegs SrvRegs(uint64_t pso, char stage);
     bool VsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& bytes);
     bool PsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& bytes);
@@ -63,6 +65,22 @@ public:
     void Forget(reshade::api::device* device, reshade::api::pipeline pipeline);
 
 private:
+    // What a PSO's shaders read, fixed at creation. Records are shared by every PSO with the same facts and never
+    // freed, so a reader holding one never races a destroy.
+    struct Facts {
+        DxilSrvRegs ps_srv;
+        DxilSrvRegs vs_srv;
+        std::array<uint32_t, 16> vs_cb{};
+        std::array<uint32_t, 16> ps_cb{};
+        reshade::api::cull_mode cull = reshade::api::cull_mode::none;
+        bool ps_srv_ok = false;
+        bool vs_srv_ok = false;
+        bool vs_cb_ok = false;
+        bool ps_cb_ok = false;
+        bool cull_ok = false;
+        bool operator==(const Facts& o) const;
+        uint64_t Hash() const;
+    };
     struct Slot {
         std::atomic<uint64_t> key{ 0 };
         std::atomic<uint64_t> vc{ 0 };
@@ -78,6 +96,7 @@ private:
         std::atomic<bool> vb6{ false }; // its input layout reads vertex stream 6
         std::atomic<bool> outline{ false }; // it draws a character's outline
         std::atomic<uint64_t> stand_in{ 0 }; // as dc, the pipeline bound in an outline pipeline's place
+        std::atomic<const Facts*> facts{ nullptr };
     };
     struct Tab {
         uint32_t cap;
@@ -89,6 +108,8 @@ private:
     Slot* SlotOf(uint64_t key, bool create);
     bool CharacterPs(Slot* s, uint64_t ps);
     void MarkCharacterPs(Slot* s, const char* why);
+    const Facts* FactsOf(uint64_t pso);
+    const Facts* Intern(const Facts& f);
 
     std::atomic<Tab*> tab_{ new Tab{ 1u << 16, new Slot[1u << 16] } };
     std::mutex add_;
@@ -96,12 +117,9 @@ private:
     std::mutex char_ps_mutex_;
     std::unordered_set<uint64_t> char_ps_; // under char_ps_mutex_
     std::atomic<uint32_t> char_ps_gen_{ 0 };
-    std::mutex regs_mutex_; // guards the five maps below
-    std::unordered_map<uint64_t, DxilSrvRegs> ps_regs_;
-    std::unordered_map<uint64_t, DxilSrvRegs> vs_regs_;
-    std::unordered_map<uint64_t, std::array<uint32_t, 16>> vs_cbs_; // b0..b15 (space 0), 0 = not declared
-    std::unordered_map<uint64_t, std::array<uint32_t, 16>> ps_cbs_; // the same for the pixel shader
-    std::unordered_map<uint64_t, reshade::api::cull_mode> cull_;
+    std::mutex facts_mutex_; // guards facts_
+    std::unordered_map<uint64_t, std::vector<std::unique_ptr<Facts>>> facts_; // by Facts::Hash
+    std::mutex il_seen_mutex_;
     std::atomic<uint64_t> init_n_{ 0 };
     std::atomic<uint64_t> init_us_{ 0 };
     std::atomic<uint64_t> init_max_us_{ 0 };

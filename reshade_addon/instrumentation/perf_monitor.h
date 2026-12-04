@@ -30,6 +30,8 @@ struct PerfThread {
     double self_ms = 0.0;
     double scopes = 0.0;
     double step_ms[PROF_COUNT] = {};
+    double hook_ms = 0.0; // whole outermost hook calls (debug builds); 0 = not measured
+    double hooks = 0.0;
 };
 
 struct PerfFrame {
@@ -79,6 +81,8 @@ struct PerfFigures {
     double fastest_fps = 0.0;
     double cpu_busiest_ms = 0.0;
     uint32_t cpu_busiest_tid = 0;
+    double cpu_busiest_steps_ms = 0.0; // the same thread, its timed steps only
+    bool cpu_whole = false; // whole hook calls were measured
     double cpu_all_ms = 0.0;
     int cpu_threads = 0;
     double timers_ms = 0.0;
@@ -120,6 +124,8 @@ public:
 
     void FrameEnd();
     void RequestReport();
+    // As RequestReport, with the profiler switched on for the report when it is off, and off again after it.
+    void RequestReportWithProfiler();
     bool ReportRunning() const;
     double ReportSecondsLeft() const;
     const std::string& LastReport() const;
@@ -152,6 +158,7 @@ private:
     std::atomic<bool> report_request_{ false };
     PerfReportRun report_;
     double report_left_ = 0.0;
+    bool prof_for_report_ = false;
     std::string last_report_;
 };
 extern PerfMonitor g_perf;

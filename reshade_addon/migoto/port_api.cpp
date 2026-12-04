@@ -58,6 +58,7 @@ static unsigned g_constants_generation = ~0u;
 unsigned g_generation = 0;
 static EngineValues g_step_inputs; // what the step's [Present] started from: a redraw runs from the same
 static bool g_step_inputs_taken = false; // ...for this load of the inis
+static std::atomic<bool> g_redraw_inputs_wanted{ false };
 
 FrameAnalysisContext* FrameAnalysisCtx()
 {
@@ -286,14 +287,23 @@ static bool HaveCommandList(const char* what)
     return false;
 }
 
+static std::atomic<void (*)()> g_after_constants{ nullptr };
+void SetAfterConstants(void (*fn)())
+{
+    g_after_constants.store(fn, std::memory_order_release);
+}
+
 static void RunConstantsOnce()
 {
     if (g_constants_generation == g_generation) return;
     g_constants_generation = g_generation;
 
+    MigotoPort::CommandObserverInstance().SetLoadCopiesNow(true);
     RunCommandList(&g_dev, &g_ctx, &G->constants_command_list, nullptr, false);
     G->user_config_dirty = false;
     RunCommandList(&g_dev, &g_ctx, &G->post_constants_command_list, nullptr, true);
+    MigotoPort::CommandObserverInstance().SetLoadCopiesNow(false);
+    if (void (*fn)() = g_after_constants.load(std::memory_order_acquire)) fn();
 
     logger::write("PORT: [Constants] applied (generation %u) -- persisted globals from d3dx_user.ini "
                   "are now live; hotkey toggles have a value to hold",
@@ -369,8 +379,8 @@ void PresentPre()
     RunConstantsOnce();
     G->frame_no++;
     MigotoPort::g_selection_watch.SweepVars();
-    g_step_inputs.Take();
-    g_step_inputs_taken = true;
+    g_step_inputs_taken = g_redraw_inputs_wanted.load(std::memory_order_relaxed);
+    if (g_step_inputs_taken) g_step_inputs.Take();
     {
         using Snap = MigotoPort::PresentSnapshots;
         const MigotoPort::Dx12Bridge& b = MigotoPort::GetDx12Bridge();
@@ -410,6 +420,11 @@ void PresentRedraw()
     MigotoPort::g_present_redraw = false;
     before.PutBack();
     g_ctx.ResetCallCounters();
+}
+
+void SetRedrawInputs(bool wanted)
+{
+    g_redraw_inputs_wanted.store(wanted, std::memory_order_relaxed);
 }
 
 void SetKeyGate(bool (*fn)(const wchar_t* ns, const wchar_t* section))
@@ -494,8 +509,6 @@ void GetGpuWorkTotals(GpuWorkTotals* out)
     out->max_copies_exceeded = Profiling::max_copies_per_frame_exceeded;
     out->injected_draws = Profiling::injected_draw_calls;
     out->max_executions_exceeded = Profiling::max_executions_per_frame_exceeded;
-    ReplayCounts(&out->replay_top_replayed, &out->replay_top_recorded, &out->replay_top_plain,
-        &out->replay_sub_replayed, &out->replay_sub_recorded, &out->replay_sub_plain);
 }
 
 } // namespace PortApi

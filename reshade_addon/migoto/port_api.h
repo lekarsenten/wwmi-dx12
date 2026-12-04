@@ -47,10 +47,15 @@ public:
 };
 
 void PresentPre();
+// fn runs right after their [Constants] (each load and reload), before any other list: under the engine lock.
+void SetAfterConstants(void (*fn)());
 void PresentPost();
 // A present no game frame came before (frame generation): [Present] and its post list again for what they draw --
 // no copy, compute or UAV clear, and every variable and ini param back as it was.
 void PresentRedraw();
+// Whether redraws can follow the steps (presents from another thread than the game's): only then does a step keep
+// the values its [Present] started from.
+void SetRedrawInputs(bool wanted);
 
 // Their Input.cpp: edge-detects every registered [Key] binding, including the XInput ones.
 void TickInput();
@@ -102,6 +107,8 @@ private:
 
 // [ShaderOverride] membership.
 bool ShaderOverrideMatches(uint64_t shader_hash);
+// Changes whenever the set ShaderOverrideMatches reads is rebuilt (each parse); never reused.
+const void* OverrideHashesToken();
 // The section that first declared this shader hash (their first_ini_section), for identification.
 void ShaderOverrideSection(uint64_t shader_hash, wchar_t* out, size_t out_chars);
 
@@ -162,6 +169,11 @@ bool PipeStateCbBound(char stage, unsigned slot);
 int PushGameTexture(char stage, unsigned slot, ID3D12Resource* res, unsigned content_hash, unsigned view_format = 0);
 // Clears <stage>-tN only while it still holds what PushGameTexture put there.
 void UnpushGameTexture(char stage, unsigned slot);
+// A game buffer read through an SRV at <stage>-tN, as a D3D11 buffer view; res null clears it while it is ours.
+int PushGameBufferSrv(char stage, unsigned slot, ID3D12Resource* res, unsigned long long gpu_va, unsigned byte_width);
+// <stage>-tN / cs-uN hold a bind that is not one of the game's published above (an ini bind).
+bool PipeStateSrvHeld(char stage, unsigned slot);
+bool PipeStateComputeUavHeld(unsigned slot);
 // Some [TextureOverride] section is keyed on this hash (true before the first parse).
 bool TextureHashHasSections(uint32_t hash);
 
@@ -180,6 +192,7 @@ enum PushUavResult {
     kPushUavNoContext = 3, // no pass-through context: the setter would have done nothing
     kPushUavNotLoaded = 4, // ini engine not loaded
     kPushUavBadSlot = 5, // slot >= kMaxUAV
+    kPushUavNotUavResource = 6, // res lacks ALLOW_UNORDERED_ACCESS: a view of it removes the device; nothing changed
 };
 // PushGameTexture's exits.
 enum PushTexResult {
@@ -313,6 +326,7 @@ struct DeferredTexture {
 void SetTextureDeferral(bool (*sink)(const DeferredTexture& t, void* user), void* user);
 ID3D11Resource* LoadDeferredTexture(const DeferredTexture& t);
 bool PublishDeferredTexture(const wchar_t* fq_name, ID3D11Resource* res);
+void DeferredTextureFailed(const wchar_t* fq_name, unsigned gen);
 // This thread's section run bound a slot to a texture still loading in the background, whatever its namespace: its
 // null is "not yet". Cleared as a section run starts.
 void ClearBoundLoading();
@@ -364,6 +378,8 @@ bool SetVarNs(const wchar_t* ns, const wchar_t* name, float value);
 float* VarSlotNs(const wchar_t* ns, const wchar_t* name);
 void SetVarSlot(float* slot, unsigned gen, float value);
 bool VarSlotHolds(const float* slot, unsigned gen, float value);
+// The slot's value while gen is the live generation, else GetVarNs(ns, name, def).
+float VarSlotOr(const float* slot, unsigned gen, const wchar_t* ns, const wchar_t* name, float def);
 
 void ForEachVariable(void (*cb)(const wchar_t* fq_name, float value, bool persist, void* user), void* user);
 void ForEachVariableSlot(void (*cb)(const wchar_t* fq_name, const float* slot, void* user), void* user);
@@ -410,6 +426,10 @@ struct Stats {
 unsigned LoadGeneration();
 void CommandCostMark();
 void CommandCostReport(FILE* f, int frames);
+// A report's table of sections: each one's time and how often it ran, timed from Mark to Stop.
+void ListRunsMark();
+void ListRunsStop();
+void ListRunsReport(FILE* f, int frames);
 // Every resource wrapper the shim has made. A new one can be a newly substantiated [Resource*].
 long WrapResourcesCreated();
 // Wrappers made plus wrappers released: moves whenever a resource the engine can name appears or goes.
@@ -433,15 +453,7 @@ struct GpuWorkTotals {
     unsigned max_copies_exceeded = 0;
     unsigned injected_draws = 0; // draw AND dispatch commands (CommandList.cpp DrawCommand::run)
     unsigned max_executions_exceeded = 0;
-    unsigned replay_top_replayed = 0; // a section's list run from its recorded trace
-    unsigned replay_top_recorded = 0; //   run by theirs while recording one
-    unsigned replay_top_plain = 0; //   not replayable: run by theirs
-    unsigned replay_sub_replayed = 0; // the same for `run = CommandList...` targets
-    unsigned replay_sub_recorded = 0;
-    unsigned replay_sub_plain = 0;
 };
 void GetGpuWorkTotals(GpuWorkTotals* out);
-void ReplayCounts(unsigned* top_replayed, unsigned* top_recorded, unsigned* top_plain, unsigned* sub_replayed,
-    unsigned* sub_recorded, unsigned* sub_plain);
 
 } // namespace PortApi

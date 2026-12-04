@@ -7,12 +7,13 @@
 #include "../core/cb_ring.h"
 
 // The descriptors a patched draw reads besides the mod's maps: null SRVs for the registers it has no map for,
-// and the per-draw params buffer (hue, saturation, value, brightness) from a ring, each in a CPU-only heap
-// the shadow bind copies from.
+// and the per-draw params buffer from a ring, each in a CPU-only heap the shadow bind copies from:
+// [0] hue, saturation, value, brightness (x217..w217), [1] x125..w125 and [2] x126..w126 (the matcap's).
 class RfxPatchSrvs {
 public:
     bool NullSrvs(D3D12_CPU_DESCRIPTOR_HANDLE* null_tex, D3D12_CPU_DESCRIPTOR_HANDLE* null_buf);
-    D3D12_CPU_DESCRIPTOR_HANDLE ParamsSrv(float hue, float sat, float val, float brightness);
+    D3D12_CPU_DESCRIPTOR_HANDLE ParamsSrv(
+        float hue, float sat, float val, float brightness, const float* matcap = nullptr); // matcap: 8 floats
 
 private:
     bool EnsureHeap();

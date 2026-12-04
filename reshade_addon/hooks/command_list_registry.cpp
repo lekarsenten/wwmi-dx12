@@ -147,9 +147,19 @@ uint64_t CommandListRegistry::Gen(const void* cmd_list)
     return b ? b->gen : 0;
 }
 
-void CommandListRegistry::NoteDraw(const void* cmd_list)
+bool CommandListRegistry::NoteDraw(const void* cmd_list)
 {
-    if (CmdBlock* b = Block(cmd_list)) b->drew_gen = b->gen;
+    CmdBlock* const b = Block(cmd_list);
+    if (!b) return true;
+    if (b->bypassed) return false;
+    b->drew_gen = b->gen;
+    return true;
+}
+
+bool CommandListRegistry::Bypassed(const void* cmd_list)
+{
+    const CmdBlock* const b = Block(cmd_list);
+    return b && b->bypassed;
 }
 
 bool CommandListRegistry::DrewThisRecording(const void* cmd_list)
@@ -209,6 +219,7 @@ void on_reset_command_list(command_list* cmd_list)
     CmdBlock* b = g_command_lists.Block(cmd_list);
     if (b) {
         ++b->gen; // a new recording (CommandListRegistry::Gen): independent of the clear A/B below
+        b->bypassed = g_addon.disabled.load(std::memory_order_relaxed);
         for (HeapBind& hb : b->heaps) hb.fresh = false;
         b->gfx_root = CmdGfxRoot{};
         b->mod_pins.Reset(g_mod_sets);

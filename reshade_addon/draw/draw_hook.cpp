@@ -23,6 +23,7 @@
 #include "../hud/outline_hide.h"
 #include "../addon/settings.h"
 #include "../mods/mod_set.h"
+#include "../rabbitfx/weather_follow.h"
 
 DrawToggles g_draw_toggles;
 DrawStats g_draw_stats;
@@ -42,6 +43,25 @@ bool HideOutlineDraw(command_list* cmd_list)
     if (drop) ++g_outline_hide.dropped;
 #endif
     return drop;
+}
+
+static void NoteRippleDraw(command_list* cmd_list)
+{
+    if (!g_settings.match_weather) return;
+    const uint64_t pso = g_command_lists.Gfx(cmd_list).gfx_pso;
+    if (!pso || pso != g_weather.RipplePso()) return;
+    RegBind rb;
+    g_layouts.WithRegMap(g_command_lists.GfxLayout(cmd_list), [&](const LayoutRegMap& m) {
+        rb = m.b_ps[WeatherFollow::kRippleCb];
+    });
+    if (rb.param >= 64 || rb.is_table) return;
+    const RootCbvBind& b = g_command_lists.Cbv(cmd_list).binds[rb.param];
+    float rows[WeatherFollow::kRippleRows][4];
+    if (!b.res || !b.va ||
+        g_game_cbs.Snapshot(b.res, b.va + WeatherFollow::kRippleFirstRow * 16ull, reinterpret_cast<uint8_t*>(rows),
+            sizeof rows) < sizeof rows)
+        return;
+    g_weather.NoteRipple(rows);
 }
 
 bool on_draw_indexed_body(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
@@ -68,12 +88,13 @@ bool on_draw_indexed_body(command_list* cmd_list, uint32_t index_count, uint32_t
     const DrawArgs& args = ctx.args;
 
     if (g_debug) g_shader_capture.DiffNote(cmd_list, vs_hash, index_count);
-    g_section_textures.NoteMeshPlaces(args);
+    g_section_textures.NoteMeshPlaces(args, ctx.mesh);
     g_section_textures.NoteRefTextures(args);
     g_section_textures.NoteNamedRefTextures(cmd_list);
     g_section_textures.CarryPsReads(args);
     g_tex_draw_watch.Note(args);
     g_cb_rows.NoteDraw(cmd_list);
+    NoteRippleDraw(cmd_list);
 
     if (index_count >= 256 && logger::enabled(3)) { // feeds only the SEEDHB trace line
         uint64_t hbvb0 = 0;
@@ -101,14 +122,14 @@ bool on_draw_indexed_body(command_list* cmd_list, uint32_t index_count, uint32_t
     if (const std::optional<bool> r = ClaimDraw(ctx)) return *r;
     MergedComp*& mc = ctx.claim.mc;
 
-    DrawProbesClaim(ctx);
+    if (g_debug) DrawProbesClaim(ctx);
 
     PROF(PROF_DI_Inject);
     ProfScope _di_prologue(PROF_DI_Prologue);
 
     LodPinNote(ctx);
 
-    DrawProbesPasses(ctx);
+    if (g_debug) DrawProbesPasses(ctx);
 
     RecogniseShadowPass(ctx);
     if (g_draw_toggles.skip_no_bone13 && mc && (g_game_cbs.BoneRootMask(cmd_list) & 0x2000u) == 0) mc = nullptr;
@@ -120,8 +141,10 @@ bool on_draw_indexed_body(command_list* cmd_list, uint32_t index_count, uint32_t
         if (g_debug) g_frames.claim_thread.store((uint32_t)GetCurrentThreadId(), std::memory_order_relaxed);
     }
 
-    DrawProbeVb6Reader(ctx);
-    DrawProbeOffLeak(ctx);
+    if (g_debug) {
+        DrawProbeVb6Reader(ctx);
+        DrawProbeOffLeak(ctx);
+    }
 
     if (g_draw_toggles.hide_unclaimed_char && !mc && index_count >= 2000) {
         uint64_t vb0 = 0;

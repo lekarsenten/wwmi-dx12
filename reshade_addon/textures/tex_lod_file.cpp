@@ -1,6 +1,8 @@
 // The LOD cache's file: read at load, seeds taken, written when quiet. See tex_lod.h.
 #include "tex_lod_internal.h"
 #include "shipped_matches.h"
+#include "seed_retractions.h"
+#include "../core/utils.h"
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -22,14 +24,22 @@ const char* const kHeader =
     ";                 an exact low; under several targets, as the one ahead by 0.03 ssim, else not at all\n"
     ";   chain=1       learned through a chain of stream copies; a look-alike learned so has the ssim of the one it came through\n"
     ";   ssim=S        a look-alike's lowest patch similarity to the target's reference (1: identical)\n"
-    ";   place=1       a look-alike by where it is drawn: HD drew the target at that slot of a mod's component\n"
-    "; degenerate = <low> <low> ...  identical to the mips of more than one target: never swapped, never learned again\n";
+    ";   place=N       a look-alike by where it is drawn: HD drew the target at that slot, and the look cannot tell --\n"
+    ";                 2: the target has no reference, 3: its reference is in another codec, 1: from before that\n"
+    ";                 was asked. Dropped once the target has a reference, unless 3\n"
+    "; degenerate = <low> <low> ...  identical to the mips of more than one target: never swapped, never learned again\n"
+    "; retracted <target> = <low> <low> ...  a seed's: proofs an earlier seed gave and this one takes back\n";
+
+struct Retraction {
+    uint32_t low = 0;
+    uint32_t high = 0;
+};
 
 void WriteEntry(FILE* f, uint32_t low, const Link& k)
 {
     fprintf(f, "%08x mip=%u exact=%d chain=%d", low, k.mip, (int)k.exact, (int)k.chain);
     if (!k.exact) fprintf(f, " ssim=%.3f", k.ssim);
-    if (k.place) fputs(" place=1", f);
+    if (k.place != TexLodCache::PlaceLink::None) fprintf(f, " place=%u", (unsigned)k.place);
 }
 
 std::string Trim(const char* s, const char* e)
@@ -39,10 +49,23 @@ std::string Trim(const char* s, const char* e)
     return std::string(s, e);
 }
 
-bool ParseLine(const char* line, Records& into, std::set<uint32_t>& degen)
+bool ParseLine(const char* line, Records& into, std::set<uint32_t>& degen, std::vector<Retraction>& retracted)
 {
     const char* d = line;
     while (*d == ' ' || *d == '\t') ++d;
+    if (strncmp(d, "retracted", 9) == 0) {
+        char* end = nullptr;
+        const unsigned long high = strtoul(d + 9, &end, 16);
+        const char* p = strchr(end, '=');
+        if (!high || !p) return false;
+        for (++p;;) {
+            const unsigned long low = strtoul(p, &end, 16);
+            if (end == p) break;
+            if (low) retracted.push_back(Retraction{ (uint32_t)low, (uint32_t)high });
+            p = end;
+        }
+        return true;
+    }
     if (strncmp(d, "degenerate", 10) == 0) {
         const char* p = strchr(d, '=');
         if (!p) return false;
@@ -87,8 +110,13 @@ bool ParseLine(const char* line, Records& into, std::set<uint32_t>& degen)
                 flagged = atoi(val) != 0;
             else if (key == "ssim")
                 k.ssim = (float)atof(val);
-            else if (key == "place")
-                k.place = atoi(val) != 0;
+            else if (key == "place") {
+                const int why = atoi(val);
+                k.place = why == (int)TexLodCache::PlaceLink::NoReference || why == (int)TexLodCache::PlaceLink::OtherCodec
+                    ? (TexLodCache::PlaceLink)why
+                    : why != 0 ? TexLodCache::PlaceLink::Unchecked
+                               : TexLodCache::PlaceLink::None;
+            }
         }
         if (flagged && k.exact)
             degen.insert((uint32_t)low);
@@ -153,21 +181,23 @@ bool ParseLegacyLine(const char* line, Records& into, std::set<uint32_t>& degen)
     return true;
 }
 
-void LoadFile(const std::wstring& path, int& files, Records& into, std::set<uint32_t>& degen)
+std::vector<Retraction> LoadFile(const std::wstring& path, int& files, Records& into, std::set<uint32_t>& degen)
 {
-    if (path.empty()) return;
+    std::vector<Retraction> retracted;
+    if (path.empty()) return retracted;
     FILE* f = _wfsopen(path.c_str(), L"r", _SH_DENYNO);
-    if (!f) return;
+    if (!f) return retracted;
     ++files;
     std::string line;
     char chunk[1024];
     while (fgets(chunk, sizeof chunk, f)) {
         line += chunk;
         if (line.back() != '\n' && !feof(f)) continue;
-        if (!ParseLine(line.c_str(), into, degen)) ParseLegacyLine(line.c_str(), into, degen);
+        if (!ParseLine(line.c_str(), into, degen, retracted)) ParseLegacyLine(line.c_str(), into, degen);
         line.clear();
     }
     fclose(f);
+    return retracted;
 }
 
 // Returns the look-alike links from before tex_look it dropped.
@@ -196,7 +226,7 @@ size_t Normalize(Records& rs, std::set<uint32_t>& degen)
 
 std::wstring TexLodCache::CachePath() const
 {
-    return cache_dir_.empty() ? std::wstring() : (cache_dir_ + L"\\lod_tex_cache.lodcache");
+    return cache_dir_.empty() ? std::wstring() : (cache_dir_ + L"\\" + kTexLodCacheFile);
 }
 
 // The links of records_ `keep` accepts (all, without one), one line per target, then degenerate_, to `path` through
@@ -267,8 +297,11 @@ void TexLodCache::ImportSeed(const std::wstring& path)
     Records seed;
     std::set<uint32_t> seed_degen;
     int files = 0;
-    LoadFile(path, files, seed, seed_degen);
+    const std::vector<Retraction> retracted = LoadFile(path, files, seed, seed_degen);
     Normalize(seed, seed_degen);
+    std::map<uint32_t, std::vector<uint32_t>> lows_of;
+    for (const Retraction& r : retracted) lows_of[r.high].push_back(r.low);
+    for (const auto& kv : lows_of) g_seed_retractions.AddLows(kv.first, kv.second);
     size_t proven = 0;
     size_t added = 0;
     size_t proved_guess = 0;
@@ -327,8 +360,26 @@ void TexLodCache::ImportSeed(const std::wstring& path)
     MarkDirty();
     logger::write("TexLod: seed %S -- %zu proven low(s): %zu new, %zu proved a look-alike, %zu gave a mip level, "
                   "%zu moved to the higher of one texture, %zu kept as we had them; degenerate: %zu from its list, "
-                  "%zu where its proof and ours name different targets",
-        path.c_str(), proven, added, proved_guess, gave_mip, raised, kept, listed, disagree);
+                  "%zu where its proof and ours name different targets; it takes back %zu proof(s) under %zu "
+                  "target(s), with A26",
+        path.c_str(), proven, added, proved_guess, gave_mip, raised, kept, listed, disagree, retracted.size(),
+        lows_of.size());
+}
+
+size_t TexLodCache::RetractLows(uint32_t high, const std::vector<uint32_t>& lows)
+{
+    std::lock_guard l(mutex_);
+    if (!g_settings.texlod_cache) return 0;
+    size_t dropped = 0;
+    for (uint32_t low : lows) {
+        auto it = records_.find(low);
+        if (it == records_.end() || !TexLodExact(it->second) || it->second.links.front().high != high) continue;
+        records_.erase(it);
+        Publish(low);
+        ++dropped;
+    }
+    if (dropped != 0) MarkDirty();
+    return dropped;
 }
 
 void TexLodCache::LoadAll()
@@ -357,20 +408,15 @@ void TexLodCache::LoadAll()
                 if (sf.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
                 const size_t n = wcslen(sf.cFileName);
                 if (n < 9 || _wcsicmp(sf.cFileName + n - 9, L".lodcache") != 0) continue; // not a short-name match
-                if (_wcsicmp(sf.cFileName, L"lod_tex_cache.lodcache") == 0 ||
+                if (_wcsicmp(sf.cFileName, kTexLodCacheFile) == 0 ||
                     _wcsnicmp(sf.cFileName, L"DISABLED_", 9) == 0)
                     continue;
                 const std::wstring path = cache_dir_ + L"\\" + sf.cFileName;
                 ImportSeed(path);
-                SYSTEMTIME st;
-                GetLocalTime(&st);
-                wchar_t when[32];
-                swprintf_s(when, L"%04u%02u%02u-%02u%02u%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
-                    st.wSecond);
                 imported_.erase(std::remove_if(imported_.begin(), imported_.end(),
                                     [&](const auto& f) { return f.first == path; }),
                     imported_.end());
-                imported_.emplace_back(path, cache_dir_ + L"\\DISABLED_" + when + L"_" + sf.cFileName);
+                imported_.emplace_back(path, cache_dir_ + L"\\DISABLED_" + FileStamp() + L"_" + sf.cFileName);
             } while (FindNextFileW(hs, &sf));
             FindClose(hs);
         }

@@ -45,6 +45,8 @@ inline std::atomic<uint64_t> g_prof_ns_t[kProfThreads][kProfMaxBuckets]; // INCL
 inline std::atomic<uint64_t> g_prof_self_ns_t[kProfThreads][kProfMaxBuckets]; // EXCLUSIVE, same
 inline std::atomic<uint32_t> g_prof_calls_t[kProfThreads][kProfMaxBuckets]; // call count, same
 inline std::atomic<int> g_prof_thread_n{ 0 }; // slots claimed (drain only these)
+inline std::atomic<uint64_t> g_prof_hook_ns_t[kProfThreads]; // whole outermost hook calls, this frame (debug builds)
+inline std::atomic<uint32_t> g_prof_hook_n_t[kProfThreads];
 
 inline int ProfThreadSlot()
 {

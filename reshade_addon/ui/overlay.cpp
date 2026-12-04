@@ -18,7 +18,10 @@
 #include "../migoto/port_toggles.h" // g_buffers_in_vram
 #include "../shapekeys/sk_toggles.h" // g_sk_toggles.game_batches (A22)
 #include "../migoto/port_api.h"
+#include "../core/utils.h"
 #include "../core/log.h"
+#include "../instrumentation/watchdogs.h" // DredArmed (A2)
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -26,6 +29,8 @@
 #include <unordered_map>
 #include <vector>
 #include "../mods/mod_set.h"
+#include "../draw/draw_sectex.h"
+#include "../rabbitfx/weather_follow.h"
 
 using namespace reshade::api;
 
@@ -48,6 +53,7 @@ bool NCheckbox(const char* id, const char* label, bool* v)
 {
     char buf[352];
     IdLabel(buf, sizeof(buf), id, label);
+    ImGui::BeginGroup();
     ImGui::PushID(id);
     bool changed = ImGui::Checkbox("##v", v);
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
@@ -59,42 +65,65 @@ bool NCheckbox(const char* id, const char* label, bool* v)
         changed = true;
     }
     ImGui::PopID();
+    ImGui::EndGroup();
     return changed;
 }
 bool NButton(const char* id, const char* label)
 {
     char buf[352];
     IdLabel(buf, sizeof(buf), id, label);
+    ImGui::BeginGroup();
     const bool pressed = ImGui::Button(id);
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(label);
     ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
     return pressed;
 }
-bool NSliderInt(const char* id, const char* label, int* v, int lo, int hi, const char* fmt)
+bool NSliderInt(const char* id, const char* label, int* v, int lo, int hi, const char* fmt, bool label_inside)
 {
     char buf[352];
     IdLabel(buf, sizeof(buf), id, label);
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(buf);
-    ImGui::PopTextWrapPos();
+    std::string inside;
+    if (label_inside) {
+        for (const char* c = buf; *c; ++c) inside += (*c == '%') ? std::string("%%") : std::string(1, *c);
+        inside += ": ";
+        inside += fmt;
+    }
+    ImGui::BeginGroup();
+    if (!label_inside) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(buf);
+        ImGui::PopTextWrapPos();
+    }
     ImGui::PushID(id);
-    const bool changed = ImGui::SliderInt("##v", v, lo, hi, fmt);
+    const bool changed = ImGui::SliderInt("##v", v, lo, hi, label_inside ? inside.c_str() : fmt);
     ImGui::PopID();
+    ImGui::EndGroup();
     return changed;
 }
 bool NSliderFloat(const char* id, const char* label, float* v, float lo, float hi, const char* fmt)
 {
     char buf[352];
     IdLabel(buf, sizeof(buf), id, label);
+    ImGui::BeginGroup();
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(buf);
     ImGui::PopTextWrapPos();
     ImGui::PushID(id);
     const bool changed = ImGui::SliderFloat("##v", v, lo, hi, fmt);
     ImGui::PopID();
+    ImGui::EndGroup();
     return changed;
+}
+void NHint(const char* text)
+{
+    if (!ImGui::BeginItemTooltip()) return;
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
 }
 bool NInputInt(const char* id, const char* label, int* v)
 {
@@ -114,11 +143,10 @@ struct OverlayWrapScope {
     ~OverlayWrapScope() { ImGui::PopTextWrapPos(); }
 };
 
-static const char kRtBlockedText[] =
-    "Ray tracing is ON in the game, and this version does not support it: mods are OFF.\n"
-    "Turn ray tracing off in the game's graphics settings, then restart the game.";
+static const char kRtBlockedText[] = "Ray tracing is not supported: mods are off.\n"
+                                     "Turn ray tracing off in the game's graphics settings and restart.";
 
-static const char kFaultedText[] = "The add-on hit an error and stopped: mods are OFF until the game restarts.\n"
+static const char kFaultedText[] = "The addon hit an error: mods are off until restart.\n"
                                    "Please report it with wwmi_dx12_crash.log from the game's Win64 folder.";
 
 const char* OverlayPanel::StoppedText()
@@ -284,7 +312,7 @@ void OverlayPanel::DockOnce()
     const char* why = home_node ? SplitBesideReShade(docking, home_node) : "ReShade's window is not docked";
     if (why) {
         logger::write(
-            "PANELDOCK: the add-on's window is not docked (%s) -- it opens on the right, placed by hand", why);
+            "PANELDOCK: the addon's window is not docked (%s) -- it opens on the right, placed by hand", why);
         return;
     }
     PointPanelAt(windows, kPanelNode);
@@ -292,7 +320,7 @@ void OverlayPanel::DockOnce()
     SetConfigLines("OVERLAY", "Window", windows);
     reshade::set_config_value(nullptr, "wwmi-dx12", "PanelDocked", 1);
     logger::write(
-        "PANELDOCK: the add-on's window docked on the side of the free area away from ReShade's tabs -- once; "
+        "PANELDOCK: the addon's window docked on the side of the free area away from ReShade's tabs -- once; "
         "a later move is kept");
 }
 
@@ -365,31 +393,34 @@ bool OverlayPanel::DrawMaster()
 #ifdef WWMI_DEBUG
     ImGui::TextColored({ 1, 1, 0.6f, 1 }, "*** MASTER ***");
 #endif
+    ImGui::TextDisabled("Hover over a setting for more about it, where available.");
     // Master bypass: every hot handler early-outs, for an A/B against a vanilla game with the addon loaded.
     {
         bool dis = g_addon.disabled.load();
-        if (NCheckbox("A1", "Disable addon (F6 toggles)", &dis)) SetAddonDisabled(dis);
+        if (NCheckbox("A1", "Disable addon (F6)", &dis)) SetAddonDisabled(dis);
         if (dis) {
-            ImGui::TextColored({ 1, 0.4f, 0.4f, 1 }, "ADDON DISABLED -- no mods, no overrides, no skinning.");
+            ImGui::TextColored({ 1, 0.4f, 0.4f, 1 }, "Addon off: no mods.");
             return false;
         }
     }
 
-    if (NCheckbox("A2", "Debug log (wwmi_dx12_addon.log -- attach it to bug reports)", &g_debug)) {
-        SetDiagnostics(g_debug, g_log_verbosity);
-        g_settings.Save(L"debug", g_debug);
-    }
-    if (g_debug) {
-        if (NSliderInt("A3", "Debug level (1 = events/errors, 2 = +info)", &g_log_verbosity, 1, 2)) {
-            SetDiagnostics(g_debug, g_log_verbosity);
-            g_settings.Save(L"log_level", g_log_verbosity);
+    {
+        static const char* const kDebugSteps[] = { "Off", "On", "On, with GPU crash details" };
+        if (NSliderInt("A2", "Debug log", &g_settings.debug, 0, 2, kDebugSteps[g_settings.debug])) {
+            g_settings.debug = (std::clamp)(g_settings.debug, 0, 2);
+            SetDiagnostics(g_settings.LogOn());
+            g_settings.Save(L"debug", g_settings.debug);
         }
+        NHint("Writes wwmi_dx12_addon.log, for bug reports. GPU crash details say where the GPU stopped; they cost "
+              "some performance.");
+        ImGui::PushTextWrapPos(0.0f);
+        if (g_settings.GpuCrashDetails() != g_watchdogs.DredArmed())
+            ImGui::TextDisabled(g_settings.GpuCrashDetails() ? "  GPU crash details start with the next game start."
+                                                             : "  GPU crash details stay on until the game restarts.");
+        ImGui::PopTextWrapPos();
     }
     if (NCheckbox("A4", "Decensor", &g_settings.decensor)) g_settings.Save(L"decensor", g_settings.decensor);
-    if (NCheckbox("A5",
-            "Hide UID (your player number: bottom right, Esc menu, Friends list) and the coordinates and time "
-            "(bottom left)",
-            &g_settings.hide_uid))
+    if (NCheckbox("A5", "Hide UID, coordinates and time", &g_settings.hide_uid))
         g_settings.Save(L"hide_uid", g_settings.hide_uid);
     if (NCheckbox("A6", "Hide character outlines", &g_settings.hide_char_outlines))
         g_settings.Save(L"hide_char_outlines", g_settings.hide_char_outlines);
@@ -399,38 +430,39 @@ bool OverlayPanel::DrawMaster()
 #endif
     {
         bool lookalike = g_settings.texlod_resemblance;
-        if (NCheckbox("A13",
-                "Use look-alike texture matches (a game texture that looks like a mod's texture gets it, as if it had the same hash)",
-                &lookalike)) {
+        if (NCheckbox("A13", "Match textures by look", &lookalike)) {
             g_tex_lod.SetResemblance(lookalike);
             g_tex_place.LookAlikesSwitched(lookalike);
             g_settings.Save(L"lod_resemblance", lookalike);
         }
+        NHint("A game texture that looks like a mod's gets it.");
     }
     {
         bool cache = g_settings.texlod_cache;
-        if (NCheckbox("A14",
-                "Use texture match cache (mod textures on the game's distant copies; off: nothing is learned, read or saved)",
-                &cache)) {
+        if (NCheckbox("A14", "Texture match cache", &cache)) {
             g_tex_lod.SetCache(cache);
             g_settings.Save(L"lod_cache", cache);
         }
+        NHint("Mod textures on the game's distant copies.");
     }
     if (NCheckbox("A12", "Load mod textures in the background", &g_settings.tex_deferred))
         g_settings.Save(L"tex_background", g_settings.tex_deferred);
-    ImGui::TextDisabled(
-        "  on = no stutter when a modded character first shows; its own textures appear a moment later.\n"
-        "  off = the mod's textures from the first frame; the game pauses briefly while they load.\n"
-        "  Applies to characters that show after the change.");
+    NHint("On: no stutter when a modded character appears; its textures show a moment later.\n"
+          "Off: textures from the first frame, with a short pause while they load.");
     if (NSliderInt("A19", "Mod texture budget", &g_settings.tex_mod_budget, 0, kTexBudgetSteps - 1,
             TexBudgetName(g_settings.tex_mod_budget)))
-        g_settings.Save(L"tex_mod_budget", g_settings.tex_mod_budget);
+        g_settings.Save(L"tex_budget", g_settings.tex_mod_budget);
+    NHint("Balanced: when video memory runs short, mod textures off screen get smaller, least used first, "
+          "and the vanilla share (A25) stays free.\n"
+          "Mods first: the same, without the vanilla share.\n"
+          "A size: also caps each mod. Original: textures never change.");
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled(
-        "  How much video memory mod textures may take. Auto keeps them within what the game leaves free: "
-        "while they fit nothing changes; when memory runs short, or a texture on screen needs room to come "
-        "back sharp, textures not on screen go to a lower size, the least used first, and out if that is not "
-        "enough. A size caps each mod as well. Original never changes a texture.");
+    if (g_settings.tex_mod_budget == kTexBudgetBalanced) {
+        if (NSliderInt("A25", "Vanilla share of video memory", &g_settings.tex_game_share, kTexGameShareMin,
+                kTexGameShareMax, "%d%%", true))
+            g_settings.Save(L"tex_game_share", g_settings.tex_game_share);
+        NHint("Kept free for the game's own textures and buffers.");
+    }
     {
         const TexGc::Reading& r = g_tex_gc.Now();
         if (r.valid) {
@@ -439,49 +471,68 @@ bool OverlayPanel::DrawMaster()
             TexGc::Lines(r, budget_line, parts_line);
             ImGui::Text("  VRAM, GiB: %s", budget_line.c_str());
             ImGui::Text("    %s", parts_line.c_str());
+#ifdef WWMI_DEBUG
+            const SectionTexturePublisher::SweptTotal swept = g_section_textures.CarrySweptTotal();
+            ImGui::Text("  Game textures released: %llu (%.2f GiB)", (unsigned long long)swept.textures,
+                swept.bytes / kGiB);
+#endif
             if (g_tex_gc.Tight())
                 ImGui::TextColored({ 1, 1, 0, 1 },
                     TexCollects(g_settings.tex_mod_budget)
-                        ? "  Short of video memory: mod textures not on screen are let go first."
-                        : "  Short of video memory: Auto would let go of mod textures not on screen.");
+                        ? "  Video memory short: mod textures off screen go first."
+                        : "  Video memory short: Balanced (A19) would free mod textures off screen.");
         }
     }
     ImGui::PopTextWrapPos();
     if (NCheckbox("A20", "Mod textures follow the game's distance sizes (experimental)", &g_settings.tex_distance))
         g_settings.Save(L"tex_distance", g_settings.tex_distance);
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled(
-        "  on = where the game draws a character's own texture a size or more down, as it does further from "
-        "the camera, the mod's texture goes down as many sizes, and back up when the game's comes back. "
-        "Saves video memory. With Auto or a size on A19.");
-    ImGui::PopTextWrapPos();
-    if (NCheckbox("A16", "Mod buffers (meshes, shape keys) in video memory", &MigotoPort::g_buffers_in_vram))
+    NHint("Mod textures go a size down when the game's do, further from the camera. Saves video memory. Needs "
+          "Balanced, Mods first or a size on A19.");
+    if (NCheckbox("A16", "Mod buffers in video memory", &MigotoPort::g_buffers_in_vram))
         g_settings.Save(L"buffers_in_vram", MigotoPort::g_buffers_in_vram);
-    ImGui::TextDisabled(
-        "  on = faster drawing of modded characters.\n"
-        "  off = kept in system memory, for cards short on video memory; costs frame rate with large mods.\n"
-        "  Applies at the next launch.");
-    if (NCheckbox("A22", "Shape keys of mods made on DX11: use this game's batch sizes", &g_sk_toggles.game_batches))
+    NHint("Off: system memory, for cards short on video memory; slower with large mods. Takes effect at the next "
+          "launch.");
+    if (NCheckbox("A22", "DX11 shape keys: use this game's batch sizes", &g_sk_toggles.game_batches))
         g_settings.Save(L"shapekey_game_batches", g_sk_toggles.game_batches);
-    ImGui::TextDisabled(
-        "  on = faces of mods with batched shape keys move as on DX11 (eyes, mouth, expressions).\n"
-        "  off = the numbers in the mod's ini, as before.");
-    if (NCheckbox("A23", "Mods that pick the game's textures by how they look (WWMI 1.2.2 texture filters)",
-            &g_tex_toggles.dhash_filters))
+    NHint("On: faces of DX11 mods move as on DX11. Off: the ini's numbers.");
+    if (NCheckbox("A23", "dHash texture filters (WWMI 1.2.2)", &g_tex_toggles.dhash_filters))
         g_settings.Save(L"texture_filters", g_tex_toggles.dhash_filters);
-    ImGui::TextDisabled(
-        "  on = mods made with WWMI's new texture method get their textures, as on DX11.\n"
-        "  off = those mods keep the game's textures. Textures already loaded are recognised again only after "
-        "they reload.");
+    NHint("On: mods that pick game textures by dHash get them, as on DX11.");
+    if (NCheckbox("A24", "Background work at low priority", &g_settings.workers_low_priority))
+        g_settings.Save(L"workers_low_priority", g_settings.workers_low_priority);
+    NHint("On: fewer stutters when new enemies or effects appear; shader patches and texture matches arrive a little "
+          "later.");
     ImGui::Text("Active mods: %d", Mods().DiscoveredCount());
     {
-        if (NButton("A11", "Clear caches at next launch (patched shaders, texture matches learned in play)") &&
-            !g_settings.ini_path.empty()) {
+        const bool clear = NButton("A11", "Clear caches at next launch");
+        NHint("The shader and texture match caches.");
+        if (clear && !g_settings.ini_path.empty()) {
             g_settings.Save(L"clear_cache", true);
             clear_requested_ = true;
         }
-        if (clear_requested_) ImGui::TextColored({ 1, 1, 0, 1 }, "Caches will be cleared at the next launch.");
+        if (clear_requested_) ImGui::TextColored({ 1, 1, 0, 1 }, "Caches clear at the next launch.");
     }
+    if (ImGui::CollapsingHeader("Beta features", 0)) {
+        if (NCheckbox("A27", "Matcap mods follow rain and water", &g_settings.match_weather))
+            g_settings.Save(L"match_weather", g_settings.match_weather);
+        NHint("Matcap mods (oil, wet looks) show in rain and in water, and fade out after.");
+        if (g_settings.match_weather) {
+            if (NSliderInt("A28", "Weather transition", &g_settings.weather_transition_s, kWeatherTransitionMin,
+                    kWeatherTransitionMax, "%d s", true))
+                g_settings.Save(L"weather_transition", g_settings.weather_transition_s);
+            NHint("How long the look takes to come with rain and to go after rain or water.");
+#ifdef WWMI_DEBUG
+            static const char* const kCause[] = { "off", "no matcap mod drawn yet", "water seen", "rain seen",
+                "no rain or water seen" };
+            ImGui::Text("  Now: %s; look at %d%%; last ps %016llx; ripple %.3f off centre",
+                kCause[(int)g_weather.Now()], (int)(g_weather.Wet() * 100.f + 0.5f),
+                (unsigned long long)g_weather.LastPs(), g_weather.RippleOffCentre());
+#endif
+        }
+    }
+    if (NCheckbox("A26", "Take back wrong texture matches named by the addon's update", &g_settings.seed_retractions))
+        g_settings.Save(L"seed_retractions", g_settings.seed_retractions);
+    NHint("Off: at the next game start the texture match cache goes back to how it was before they were taken back.");
 #ifdef WWMI_DEBUG
     {
         bool crawl = g_tex_crawl.On();
@@ -506,7 +557,7 @@ bool OverlayPanel::DrawMaster()
         VerboseArm(600);
     if (logger::unlimited()) ImGui::TextColored({ 1, 1, 0, 1 }, "verbose log ON");
 #endif
-    if (NButton("B1", "Reload mods (F10; re-reads every mod ini)")) {
+    if (NButton("B1", "Reload mods (F10)")) {
         PortApi::RequestReload();
         logger::write("B1: reload requested -- the inis are parsed again at the next frame boundary");
     }

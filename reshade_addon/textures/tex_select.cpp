@@ -12,7 +12,7 @@
 #include "../instrumentation/diag_gate.h"
 #include "../core/log.h"
 #include "../core/ns_hash.h"
-#include <unordered_map>
+#include <vector>
 
 TexSelector g_tex_select;
 
@@ -106,46 +106,82 @@ int TexSelector::SelectIdx(uint32_t hash, unsigned mip)
     return Touched(sel, mip);
 }
 
+TexSelector::Gens TexSelector::CurrentGens()
+{
+    Gens g;
+    g.cache_ok = PortApi::SelectionCacheOk();
+    if (!g.cache_ok) return g;
+    g.load_gen = PortApi::LoadGeneration();
+    g.inputs_gen = PortApi::SelectionInputsGen();
+    g.tex_gen = g_mod_textures.Gen();
+    g.churn = PortApi::WrapChurn();
+    return g;
+}
+
 int TexSelector::SelectIdxNs(uint32_t hash, const wchar_t* ns, uint64_t ns_hash, unsigned mip)
 {
+    Gens gens = CurrentGens();
+    return SelectIdxNs(hash, ns, ns_hash, mip, gens);
+}
+
+int TexSelector::SelectIdxNs(uint32_t hash, const wchar_t* ns, uint64_t ns_hash, unsigned mip, Gens& gens)
+{
     struct Sel {
-        uint32_t hash;
-        int sel;
-        unsigned load_gen;
-        unsigned inputs_gen;
-        unsigned tex_gen;
-        long churn;
+        uint64_t key = 0;
+        uint32_t hash = 0;
+        int sel = -1;
+        unsigned load_gen = 0;
+        unsigned inputs_gen = 0;
+        unsigned tex_gen = 0;
+        long churn = 0;
+        bool valid = false;
     };
-    if (!PortApi::SelectionCacheOk()) {
+    if (!gens.cache_ok) {
         const int wsel = g_mod_textures.IndexOf(PortApi::SelectTextureOverrideNs(hash, ns));
+        gens = CurrentGens();
         ModTextureStore::Entry e;
         return Touched((wsel >= 0 && g_mod_textures.EntryAt(wsel, &e)) ? wsel : -1, mip);
     }
-    thread_local std::unordered_map<uint64_t, Sel> t_sel;
-    const unsigned load_gen = PortApi::LoadGeneration();
+    thread_local std::vector<Sel> t_sel;
+    if (t_sel.empty()) t_sel.resize(1024);
+    const unsigned load_gen = gens.load_gen;
     const uint64_t key = (ns_hash ^ hash) * 0x9E3779B97F4A7C15ull;
-    const unsigned inputs_gen = PortApi::SelectionInputsGen();
-    const unsigned tex_gen = g_mod_textures.Gen();
-    const long churn = PortApi::WrapChurn();
-    auto it = t_sel.find(key);
-    if (it != t_sel.end() && it->second.hash == hash && it->second.load_gen == load_gen &&
-        it->second.inputs_gen == inputs_gen && it->second.tex_gen == tex_gen && it->second.churn == churn)
-        return Touched(it->second.sel, mip);
+    const unsigned inputs_gen = gens.inputs_gen;
+    const unsigned tex_gen = gens.tex_gen;
+    const long churn = gens.churn;
+    Sel& slot = t_sel[(key >> 54) & 1023];
+    const bool same_key = slot.valid && slot.key == key;
+    if (same_key && slot.hash == hash && slot.load_gen == load_gen && slot.inputs_gen == inputs_gen &&
+        slot.tex_gen == tex_gen && slot.churn == churn)
+        return Touched(slot.sel, mip);
     bool cacheable = false;
     const int wsel = g_mod_textures.IndexOf(PortApi::SelectTextureOverrideNs(hash, ns, &cacheable));
+    gens = CurrentGens();
     ModTextureStore::Entry e;
     const int sel = (wsel >= 0 && g_mod_textures.EntryAt(wsel, &e)) ? wsel : -1;
-    if (cacheable)
-        t_sel[key] = Sel{ hash, sel, load_gen, inputs_gen, tex_gen, churn };
-    else if (it != t_sel.end())
-        t_sel.erase(it);
+    if (cacheable) {
+        slot.key = key;
+        slot.hash = hash;
+        slot.sel = sel;
+        slot.load_gen = load_gen;
+        slot.inputs_gen = inputs_gen;
+        slot.tex_gen = tex_gen;
+        slot.churn = churn;
+        slot.valid = true;
+    } else if (same_key) {
+        slot.valid = false;
+    }
     return Touched(sel, mip);
 }
 
 uint32_t TexSelector::RuleHashFor(uint32_t hash)
 {
-    if (const uint32_t a = g_tex_pipe_alias.Of(hash); a && g_tex_rules.Now().hash_to_rule.count(a)) return a;
-    return ProvenRuleFor(hash);
+    if (!hash) return 0;
+    const TexRules& tr = g_tex_rules.Now();
+    if (const uint32_t a = g_tex_pipe_alias.Of(hash); a && tr.hash_to_rule.count(a)) return a;
+    if (tr.hash_to_rule.find(hash) != tr.hash_to_rule.end()) return hash;
+    const uint32_t tgt = g_tex_lod.Lookup(hash);
+    return (tgt && tr.hash_to_rule.find(tgt) != tr.hash_to_rule.end()) ? tgt : 0;
 }
 
 uint32_t TexSelector::ProvenRuleFor(uint32_t hash)
@@ -153,7 +189,7 @@ uint32_t TexSelector::ProvenRuleFor(uint32_t hash)
     if (!hash) return 0;
     const TexRules& tr = g_tex_rules.Now();
     if (tr.hash_to_rule.find(hash) != tr.hash_to_rule.end()) return hash;
-    const uint32_t tgt = g_tex_lod.Lookup(hash);
+    const uint32_t tgt = g_tex_lod.Known(hash);
     return (tgt && tr.hash_to_rule.find(tgt) != tr.hash_to_rule.end()) ? tgt : 0;
 }
 
@@ -172,9 +208,8 @@ uint32_t TexSelector::ResolveBound(uint64_t heap, uint32_t base, uint32_t num, I
     for (uint32_t s = 0; s < cap; ++s) {
         const uint32_t slot = base + s;
         if (slot >= num) break;
-        ResInfo ri;
         const bool read = !want || (s < kTexScanMax && want->test(s));
-        res[s] = (read && e && g_descriptors.FindIn(e, slot, ri)) ? ri.res : nullptr;
+        res[s] = read && e ? g_descriptors.ResIn(e, slot) : nullptr;
         hash[s] = 0;
         n = s + 1;
     }

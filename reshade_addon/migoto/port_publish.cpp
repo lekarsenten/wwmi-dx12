@@ -463,6 +463,7 @@ int PushGameComputeUav(unsigned slot, ID3D12Resource* res, unsigned byte_width, 
     std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
     if (!g_loaded) return kPushUavNotLoaded;
     if (slot >= (unsigned)MigotoPort::kMaxUAV) return kPushUavBadSlot;
+    if (res && !(res->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) return kPushUavNotUavResource;
 
     int result = kPushUavPublished;
     {
@@ -599,6 +600,97 @@ int PushGameTexture(char stage, unsigned slot, ID3D12Resource* res, unsigned con
     tgt.slot = slot;
     SetViaTarget(tgt, res ? (ID3D11Resource*)w : nullptr, res ? (ID3D11View*)v : nullptr);
     return result;
+}
+
+namespace {
+SlotWrappers<StageSlot, MigotoPort::WrapBuffer> g_gamebufsrv_res;
+SlotWrappers<StageSlot, MigotoPort::WrapSRV> g_gamebufsrv_view;
+
+ID3D11ShaderResourceView* BoundShaderResource(char stage, unsigned slot)
+{
+    ID3D11ShaderResourceView* cur = nullptr;
+    ID3D11DeviceContext1* octx = g_ctx.GetPassThroughOrigContext1();
+    if (!octx) return nullptr;
+    switch (stage) {
+    case 'v': octx->VSGetShaderResources(slot, 1, &cur); break;
+    case 'h': octx->HSGetShaderResources(slot, 1, &cur); break;
+    case 'd': octx->DSGetShaderResources(slot, 1, &cur); break;
+    case 'g': octx->GSGetShaderResources(slot, 1, &cur); break;
+    case 'p': octx->PSGetShaderResources(slot, 1, &cur); break;
+    case 'c': octx->CSGetShaderResources(slot, 1, &cur); break;
+    }
+    return cur;
+}
+} // namespace
+
+int PushGameBufferSrv(char stage, unsigned slot, ID3D12Resource* res, unsigned long long gpu_va, unsigned byte_width)
+{
+    std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
+    if (!g_loaded) return kPushTexNotLoaded;
+    const int si = MigotoPort::StageIndex(stage);
+    if (si < 0 || slot >= (unsigned)MigotoPort::kMaxSRV) return kPushTexBadSlot;
+    ID3D11ShaderResourceView* cur = BoundShaderResource(stage, slot);
+    const bool held = cur != nullptr;
+    const bool ours = held && (ID3D11ShaderResourceView*)g_gamebufsrv_view.Find({ si, slot }) == cur;
+    if (cur) cur->Release();
+    ResourceCopyTarget tgt;
+    tgt.type = ResourceCopyTargetType::SHADER_RESOURCE;
+    tgt.shader_type = (wchar_t)stage;
+    tgt.slot = slot;
+    if (!res) {
+        if (ours) SetViaTarget(tgt, nullptr, nullptr);
+        return kPushTexPublished;
+    }
+    MigotoPort::WrapBuffer* w = g_gamebufsrv_res.Get({ si, slot });
+    if (w->dx12 != res) w->heap_type = (D3D12_HEAP_TYPE)0;
+    w->foreign = true;
+    MigotoPort::BindSlot(w->dx12, res);
+    w->gpu_va = (D3D12_GPU_VIRTUAL_ADDRESS)gpu_va;
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = byte_width;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    w->desc = bd;
+    unsigned hash = GameBufferHashSearch(byte_width, 0, nullptr);
+    if (!hash) hash = GameConstantBufferHash(byte_width);
+    RegisterGameBuffer(w, hash);
+    MigotoPort::WrapSRV* v = g_gamebufsrv_view.Get({ si, slot });
+    v->res = (ID3D11Resource*)w;
+    v->wres = (MigotoPort::WrapResource*)w;
+    v->desc.Format = DXGI_FORMAT_R32_UINT;
+    v->desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    v->desc.Buffer.FirstElement = 0;
+    v->desc.Buffer.NumElements = byte_width / 4;
+    SetViaTarget(tgt, (ID3D11Resource*)w, (ID3D11View*)v);
+    return ours || !held ? kPushTexPublished : kPushTexOverMod;
+}
+
+bool PipeStateSrvHeld(char stage, unsigned slot)
+{
+    std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
+    if (!g_loaded) return false;
+    const int si = MigotoPort::StageIndex(stage);
+    if (si < 0 || slot >= (unsigned)MigotoPort::kMaxSRV) return false;
+    ID3D11ShaderResourceView* cur = BoundShaderResource(stage, slot);
+    if (!cur) return false;
+    const bool game = cur == PublishedTextureView(si, slot) ||
+        cur == (ID3D11ShaderResourceView*)g_gamebufsrv_view.Find({ si, slot });
+    cur->Release();
+    return !game;
+}
+
+bool PipeStateComputeUavHeld(unsigned slot)
+{
+    std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
+    if (!g_loaded || slot >= (unsigned)MigotoPort::kMaxUAV) return false;
+    ID3D11DeviceContext1* octx = g_ctx.GetPassThroughOrigContext1();
+    if (!octx) return false;
+    ID3D11UnorderedAccessView* cur = nullptr;
+    octx->CSGetUnorderedAccessViews(slot, 1, &cur);
+    if (!cur) return false;
+    const bool game = (ID3D11UnorderedAccessView*)g_gameuav_view.Find(slot) == cur;
+    cur->Release();
+    return !game;
 }
 
 void SetPixelShaderTextures(uint64_t ini_hash, uint64_t lo, uint64_t hi, bool known)

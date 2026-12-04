@@ -4,6 +4,7 @@
 #include "tex_look.h"
 #include "../instrumentation/diag_gate.h"
 #include "../addon/addon.h"
+#include "../core/utils.h"
 #include "../core/log.h"
 #include <windows.h>
 #include <algorithm>
@@ -47,12 +48,7 @@ void TexCrawl::Save()
         const std::filesystem::path dir = std::filesystem::path(g_addon.data_dir) / L"crawl";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
-        SYSTEMTIME st;
-        GetLocalTime(&st);
-        wchar_t name[48];
-        swprintf_s(name, L"crawl_%04u%02u%02u_%02u%02u%02u.lodcache", st.wYear, st.wMonth, st.wDay, st.wHour,
-            st.wMinute, st.wSecond);
-        file_ = (dir / name).wstring();
+        file_ = (dir / (L"crawl_" + FileStamp() + L".lodcache")).wstring();
     }
     const std::wstring& path = file_;
     const bool ok = g_tex_lod.Export(

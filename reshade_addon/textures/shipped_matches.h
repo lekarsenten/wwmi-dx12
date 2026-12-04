@@ -11,6 +11,7 @@ public:
     // `own` (the cache's file it goes into) is missing; else empty.
     std::wstring ToTake(const std::wstring& cache_dir, const wchar_t* name, const std::wstring& own);
     bool MarkTaken(const std::wstring& cache_dir, const std::wstring& file);
+    void Forget(const std::wstring& cache_dir); // every file is taken again
 
 private:
     static std::string Stamp(const std::wstring& file); // "<name> <size> <write time>"

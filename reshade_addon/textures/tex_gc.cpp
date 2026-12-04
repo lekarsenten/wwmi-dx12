@@ -7,6 +7,7 @@
 #include "../instrumentation/vram_meter.h"
 #include "../migoto/dx12_pipeline.h"
 #include "mod_texture_store.h"
+#include "../core/utils.h"
 #include "../core/log.h"
 #include <windows.h>
 #include <algorithm>
@@ -19,8 +20,6 @@
 TexGc g_tex_gc;
 
 namespace {
-constexpr uint64_t kMb = 1ull << 20;
-constexpr uint64_t kGb = 1ull << 30;
 constexpr uint64_t kSampleMs = 250;
 constexpr uint64_t kGameWindowMs = 10000;
 constexpr uint64_t kRunGapMs = 250; // on screen: drawn this recently; a run of draws survives a gap this long
@@ -32,17 +31,17 @@ constexpr auto kAfterPass = std::chrono::seconds(1); // a pass's old copies die 
 constexpr uint64_t kFarMs = 5000; // A20: drawn smaller through this long before it goes down to match
 constexpr unsigned kMaxLower = 64;
 constexpr unsigned kMaxEvict = 32;
-constexpr uint64_t kMaxEvictBytes = 512 * kMb;
+constexpr uint64_t kMaxEvictBytes = 512 * kMiBytes;
 constexpr unsigned kMaxLowerDrawn = 32;
-constexpr uint64_t kMaxRaiseBytes = 256 * kMb;
+constexpr uint64_t kMaxRaiseBytes = 256 * kMiBytes;
 
 double Mb(uint64_t b)
 {
-    return (double)b / (double)kMb;
+    return (double)b / (double)kMiBytes;
 }
 long long Tenths(uint64_t b)
 {
-    return (long long)((b * 10 + kGb / 2) / kGb);
+    return (long long)((b * 10 + kGiBytes / 2) / kGiBytes);
 }
 std::string Gb(long long tenths)
 {
@@ -120,13 +119,15 @@ void TexGc::Lines(const Reading& r, std::string& budget_line, std::string& parts
 {
     const long long budget = Tenths(r.budget);
     const long long game = Tenths(r.game_now);
+    const long long kept = Tenths((std::max)(r.game_now, r.share));
     const long long mods = Tenths(r.mods);
     const long long headroom = Tenths(r.headroom);
-    const long long vacant = budget - game - mods - headroom;
-    budget_line = r.card ? Gb(Tenths(r.card)) + " card; " : "";
-    budget_line += Gb(budget) + " total budget; ";
-    budget_line += vacant >= 0 ? Gb(vacant) + " vacant" : Gb(-vacant) + " over the headroom";
-    parts_line = "game and add-ons " + Gb(game) + " + mod textures " + Gb(mods) + " + headroom " + Gb(headroom);
+    const long long mod_space = (std::max)(budget - kept - headroom, 0ll);
+    const long long vacant = budget - kept - mods - headroom;
+    budget_line = Gb(budget) + " available" + (r.card ? " (card " + Gb(Tenths(r.card)) + ")" : "") + ", " +
+        (vacant >= 0 ? Gb(vacant) + " vacant" : Gb(-vacant) + " over");
+    parts_line = "Game and addons: " + Gb(game) + (kept > game ? " of " + Gb(kept) + " vanilla space" : "") +
+        ". Mod textures: " + Gb(mods) + " of " + Gb(mod_space) + ". Headroom: " + Gb(headroom) + ".";
 }
 
 void TexGc::Sample(uint64_t now, bool loading)
@@ -139,7 +140,7 @@ void TexGc::Sample(uint64_t now, bool loading)
     reading_.valid = g_vram.Read(&v);
     if (reading_.valid) {
         uint64_t budget = v.budget;
-        if (g_settings.tex_vram_cap_mb) budget = (std::min)(budget, (uint64_t)g_settings.tex_vram_cap_mb * kMb);
+        if (g_settings.tex_vram_cap_mb) budget = (std::min)(budget, (uint64_t)g_settings.tex_vram_cap_mb * kMiBytes);
         reading_.budget = budget;
         reading_.used = v.used;
         if (!loading || game_.empty()) {
@@ -152,9 +153,15 @@ void TexGc::Sample(uint64_t now, bool loading)
         reading_.game = game;
         const uint64_t margin = budget / 20;
         const uint64_t band = budget / 40;
-        reading_.available = budget > reading_.game_now + margin ? budget - reading_.game_now - margin : 0;
+        const uint64_t share = g_settings.tex_mod_budget == kTexBudgetBalanced
+            ? budget / 100 * (uint64_t)g_settings.tex_game_share
+            : 0;
+        reading_.share = share;
+        const uint64_t kept_now = (std::max)(reading_.game_now, share);
+        const uint64_t kept = (std::max)(game, share);
+        reading_.available = budget > kept_now + margin ? budget - kept_now - margin : 0;
         reading_.room = reading_.available > band ? reading_.available - band : 0;
-        const uint64_t calm = budget > game + margin ? budget - game - margin : 0;
+        const uint64_t calm = budget > kept + margin ? budget - kept - margin : 0;
         reading_.raise_room = calm > band ? calm - band : 0;
         reading_.headroom = margin + band;
         reading_.card = v.card;
@@ -166,11 +173,11 @@ void TexGc::Sample(uint64_t now, bool loading)
         std::string budget_line;
         std::string parts_line;
         Lines(reading_, budget_line, parts_line);
-        logger::write("TEXGC: VRAM %s, GiB -- %s; %s; the game and add-ons at most %.1f over the last 10 s",
+        logger::write("TEXGC: VRAM %s, GiB -- %s; %s; the game and addons at most %.1f over the last 10 s",
             first        ? "at start"
                 : tight_ ? "short"
                          : "enough again",
-            budget_line.c_str(), parts_line.c_str(), (double)reading_.game / (double)kGb);
+            budget_line.c_str(), parts_line.c_str(), (double)reading_.game / (double)kGiBytes);
     }
 
     raise_ready_ = false;
@@ -261,8 +268,9 @@ void TexGc::Decide(std::vector<Item>& items)
                 ++moves[*it.mod].down;
             }
         } else {
+            const uint64_t last = g_mod_textures.LastUse(g_mod_textures.IndexOf(it.dx12));
             t.level = it.now;
-            t.last_ms = now;
+            t.last_ms = last ? last : now;
             const auto back = let_go_.find(*it.fq_name);
             if (back != let_go_.end()) {
                 t.level = (std::max)(it.now, back->second);

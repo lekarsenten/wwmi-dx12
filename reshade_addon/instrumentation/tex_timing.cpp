@@ -1,4 +1,5 @@
 #include "tex_timing.h"
+#include "../core/utils.h"
 #include "../core/log.h"
 #include "../core/ns_hash.h"
 #include "../migoto/port_api.h"
@@ -72,7 +73,7 @@ void Report()
         logger::write(
             "TEXTIME res=%p %ux%u mips=%u fmt=%u %.1f MB | created @%.0f ms on tid %u: allocate %.1f ms + stage/copy %.1f ms"
             " | upload recorded %s%.0f ms | first swap %s%.0f ms%s",
-            (void*)res, t.w, t.h, t.mips, t.fmt, t.bytes / 1048576.0, t.created, t.tid, t.alloc_ms, t.queue_ms,
+            (void*)res, t.w, t.h, t.mips, t.fmt, t.bytes / kMiB, t.created, t.tid, t.alloc_ms, t.queue_ms,
             t.flushed >= 0 ? "+" : "never ", t.flushed >= 0 ? t.flushed - t.created : 0.0,
             t.swapped >= 0 ? "+" : "never ", t.swapped >= 0 ? t.swapped - t.created : 0.0,
             t.rule ? "" : " (not seen swapping a game texture)");
@@ -125,7 +126,7 @@ void Report()
         "TEXTIME window %.0f ms: %zu texture(s) created, %.0f MB, %.0f ms in creation | %u game texture(s) waited for "
         "their mod texture: avg %.0f ms, worst %.0f ms, %u still waiting at the end",
         g_window_ms, (size_t)std::count_if(tex.begin(), tex.end(), [](const auto& e) { return e.second.created >= 0; }),
-        mb / 1048576.0, create_ms, needed, needed > late ? sum / (needed - late) : 0.0, worst, late);
+        mb / kMiB, create_ms, needed, needed > late ? sum / (needed - late) : 0.0, worst, late);
 }
 
 } // namespace

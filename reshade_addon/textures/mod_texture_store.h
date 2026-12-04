@@ -27,7 +27,9 @@ public:
 
     void Init(reshade::api::device* device);
     void Reload();
-    void Tick(); // runs a pending Reload
+    // An add-on reload (F10): the texture-match caches read again at the next present, and any seed dropped in taken.
+    void ReloadMatches();
+    void Tick(); // runs a pending Reload or ReloadMatches
     unsigned SrvHeapSize() const { return srv_heap_size_; }
     unsigned SrvHeapCap() const { return srv_heap_cap_ * (unsigned)(1 + srv_more_.size()); }
     // Ini parsing is owned by the ported engine; runs once it has loaded: the SRV heap, sized from what it declared.
@@ -82,6 +84,7 @@ private:
 
     reshade::api::device* device_ = nullptr;
     bool reload_pending_ = false;
+    std::atomic<bool> matches_pending_{ false };
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srv_heap_;
     std::vector<Microsoft::WRL::ComPtr<ID3D12DescriptorHeap>> srv_more_; // further blocks of srv_heap_cap_
     uint32_t srv_heap_size_ = 0;

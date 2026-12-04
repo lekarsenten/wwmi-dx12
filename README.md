@@ -33,6 +33,8 @@ engine with the game in **DirectX 12**, on the WWMI folder and mods you already 
   one skeleton per copy
 - **Shape keys**
 - **RabbitFX**
+- **Matcap shader mods** - oil, wet and shine effects work on DX12, those made with KatTheDev's KatFXMatcap
+  in particular; they can follow rain and water (beta)
 - **Decensor**
 - **Hide UID** - your player number hidden at the bottom right, in the Esc menu and in the Friends list
   (window option, off by default)
@@ -43,7 +45,7 @@ engine with the game in **DirectX 12**, on the WWMI folder and mods you already 
 - **Some mods broken on DX11 work here**
 - **DirectX 11 untouched** - XXMI works as before; the add-on sleeps whenever the game runs DX11
 - **Other ReShade add-ons** - may work alongside; RenoDX is confirmed
-- **One-click launcher** and a **one-checkbox debug log** for bug reports
+- **One-click launcher** and a **one-setting debug log** for bug reports
 - **Performance report** - what the add-on costs, live or as a 10-second report to send with a slowdown
 - **Stops instead of freezing** - if the add-on hits an error, it switches itself off until the game
   restarts and says so, instead of taking the game down
@@ -113,25 +115,31 @@ with a `wwmi-dx12` window showing "Active mods" above 0.
 
 ## The wwmi-dx12 window
 
+Hover over a setting in the window for more about it, where available.
+
 | Control | |
 |---|---|
 | Disable addon (F6) | all mod work off, to compare |
-| Debug log / level | writes `<Win64>\wwmi_dx12_addon.log`; off by default, saved to `wwmi_dx12.ini` |
+| Debug log | Off, On, or On with GPU crash details. On writes `<Win64>\wwmi_dx12_addon.log`. With GPU crash details, a GPU crash also names where the GPU stopped: that costs some performance and starts with the next game start. Off by default, saved to `wwmi_dx12.ini` |
 | Decensor | saved to `wwmi_dx12.ini` |
-| Hide UID | hides your player number (bottom right, Esc menu, Friends list); off by default, saved to `wwmi_dx12.ini` |
+| Hide UID, coordinates and time | hides your player number (bottom right, Esc menu, Friends list) and the coordinates and time (bottom left); off by default, saved to `wwmi_dx12.ini` |
 | Hide character outlines | the game's outline around characters, modded ones too, not drawn; off by default, saved to `wwmi_dx12.ini` |
 | Load mod textures in the background | on (default): no stutter, textures pop in a moment later. Off: textures from the first frame, after a short pause |
-| Mod texture budget | Auto (default): mod textures stay within the video memory the game leaves free; when it runs short, those not on screen go to a lower size, then out, and come back when shown again. A size (1024, 512, 256 or 128 MB) also caps each mod, for cards with little video memory. Original never changes a texture. Saved to `wwmi_dx12.ini` |
-| Mod textures follow the game's distance sizes | experimental, off by default: where the game draws a character's own texture at a lower size, as it does further from the camera, the mod's texture goes down as many sizes, and back up with the game's. Saves video memory. Needs Auto or a size above. Saved to `wwmi_dx12.ini` |
-| Use look-alike texture matches | on by default (see Texture matches); saved to `wwmi_dx12.ini` |
-| Use texture match cache | on by default; off: no texture matches are learned, read or saved (see Texture matches) |
+| Mod texture budget | Balanced (default): mod textures stay within the video memory the game leaves free, and a share of it stays free for the game first (the next row); when it runs short, those not on screen go to a lower size, the least used first, then out, and come back when shown again. Mods first: the same, without that share. A size (1024, 512, 256 or 128 MB) also caps each mod, for cards with little video memory. Original never changes a texture. Saved to `wwmi_dx12.ini` |
+| Vanilla share of video memory | shown with Balanced: the share kept free for the game's own textures and buffers, 10 to 80 %, 50 by default. Saved to `wwmi_dx12.ini` |
+| Mod textures follow the game's distance sizes | experimental, off by default: where the game draws a character's own texture at a lower size, as it does further from the camera, the mod's texture goes down as many sizes, and back up with the game's. Saves video memory. Needs Balanced, Mods first or a size above. Saved to `wwmi_dx12.ini` |
+| Match textures by look | on by default (see Texture matches); saved to `wwmi_dx12.ini` |
+| Texture match cache | on by default; off: no texture matches are learned, read or saved (see Texture matches) |
 | Mod buffers in video memory | on by default (faster); saved to `wwmi_dx12.ini` |
-| Shape keys of mods made on DX11: use this game's batch sizes | on by default: faces of mods with batched shape keys (eyes, mouth, expressions) move as on DX11; off: the numbers in the mod's ini. Saved to `wwmi_dx12.ini` |
-| Mods that pick the game's textures by how they look | on by default: mods made with WWMI 1.2.2's texture filters get their textures; off: those mods keep the game's textures. Saved to `wwmi_dx12.ini` |
+| DX11 shape keys: use this game's batch sizes | on by default: faces of mods with batched shape keys (eyes, mouth, expressions) move as on DX11; off: the numbers in the mod's ini. Saved to `wwmi_dx12.ini` |
+| dHash texture filters (WWMI 1.2.2) | on by default: mods made with WWMI 1.2.2's texture filters get their textures; off: those mods keep the game's textures. Saved to `wwmi_dx12.ini` |
+| Background work at low priority | on by default: shader patching, texture matching and the outline check give way to the game's threads, for fewer stutters when new enemies or effects appear; their results arrive a little later. Saved to `wwmi_dx12.ini` |
 | Clear caches at next launch | rebuilds saved shader patches and the texture matches learned in play; the shipped matches are taken in again. Try it if mods look wrong after an update |
+| Matcap mods follow rain and water (Beta features) | beta, off by default: matcap mods (oil, wet looks) show only in rain and while moving through water or floating, and fade out after. Weather transition (1 to 180 s, 60 by default) sets how long the look takes to come with rain and to go. Saved to `wwmi_dx12.ini` |
+| Take back wrong texture matches named by the addon's update | on by default: texture matches that earlier shipped matches put in your cache, and that this release names as wrong, are taken out; a backup is kept. Off: at the next game start the cache goes back to how it was before. Saved to `wwmi_dx12.ini` |
 | Reload mods (F10) | reads every mod's ini again, after adding or changing a mod |
 | Performance monitor | what the add-on costs in processor and graphics card time, live |
-| Save a 10-second performance report | writes `<Win64>\wwmi_dx12_perf_<date>_<time>.txt`; send it with a slowdown report |
+| Save a 10 s report | writes `<Win64>\wwmi_dx12_perf_<date>_<time>.txt`; send it with a slowdown report |
 
 ## Texture matches
 
@@ -154,9 +162,9 @@ brings what was already learned in `<Win64>\wwmi_dx12\texture_matches` (`lods.lo
   `DISABLED_<date>_<name>`. Only proven matches are taken; where one disagrees with yours, yours stays, or
   the copy is left vanilla rather than risk the wrong texture. To pass yours on, send
   `lod_tex_cache.lodcache` under another name (the receiver already has a file by that name).
-- **Turning it off** - untick **Use texture match cache**: nothing is learned, read or saved, and distant
+- **Turning it off** - untick **Texture match cache**: nothing is learned, read or saved, and distant
   copies stay vanilla.
-- **Look-alike matches** (window option, on by default) - matches by look or by place, which can't be
+- **Match textures by look** (window option, on by default) - matches by look or by place, which can't be
   proven from the game's data. Untick it if a texture looks wrong: only proven matches are used then, and
   UHD textures mostly stay vanilla.
 
@@ -178,12 +186,15 @@ brings what was already learned in `<Win64>\wwmi_dx12\texture_matches` (`lods.lo
 
 ## Reporting a problem
 
-1. Tick **Debug log** (or set `debug = 1` in `wwmi_dx12.ini` to log from the start).
+1. Set **Debug log** to On (or `debug = 1` in `wwmi_dx12.ini` to log from the start).
 2. Make the problem happen, close the game, copy `<Win64>\wwmi_dx12_addon.log` (and
    `wwmi_dx12_crash.log`) **before the next launch**, which starts a new log.
-3. For a slowdown, also save a performance report where it happens (**Save a 10-second performance
-   report**) and send the `wwmi_dx12_perf_*.txt` file with the logs.
-4. Send them with what went wrong, which mods were on screen, whether they work in DX11, and your GPU:
+3. For a slowdown, also save a performance report where it happens (**Save a 10 s report**) and send
+   the `wwmi_dx12_perf_*.txt` file with the logs.
+4. For a GPU crash ("device removed", "device hung"), send `wwmi_dx12_gpu_crash_<date>_<time>.log`:
+   it is written at every setting and kept. To have it name where the GPU stopped, set **Debug log** to
+   On, with GPU crash details (`debug = 2`), restart the game and make it happen again.
+5. Send them with what went wrong, which mods were on screen, whether they work in DX11, and your GPU:
    a [GitHub issue](https://github.com/lekarsenten/wwmi-dx12/issues), or a DM or comment on the mod's
    GameBanana page. The log names folders on your PC.
 

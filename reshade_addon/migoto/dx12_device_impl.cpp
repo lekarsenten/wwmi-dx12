@@ -51,7 +51,7 @@ ID3D12Resource* CreateBufferDx12(UINT64 bytes, bool allow_uav, D3D12_RESOURCE_ST
     state = upload ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COMMON;
 
     ID3D12Resource* res = nullptr;
-    if (FAILED(CreateD3D12Buffer(b.device, heap, width, state, &res, flags))) return nullptr;
+    if (FAILED(CreateD3D12Buffer(b.device, heap, width, state, &res, flags, VramKind::ModBuffer))) return nullptr;
     DevName(res, L"wwmi mod buffer");
     if (!upload) OwnBuffer(res);
     return res;
@@ -160,6 +160,7 @@ HRESULT STDMETHODCALLTYPE Dx12Device::CreateTexture1D(const D3D11_TEXTURE1D_DESC
         return E_FAIL;
     }
     DevName(res, L"wwmi mod texture");
+    VramLedger::Track(res, VramKind::ModTexture);
 
     WrapTexture1D* w = new WrapTexture1D();
     w->dx12 = res;
@@ -278,6 +279,7 @@ HRESULT STDMETHODCALLTYPE Dx12Device::CreateTexture2D(const D3D11_TEXTURE2D_DESC
         return E_FAIL;
     }
     DevName(res, L"wwmi mod texture");
+    VramLedger::Track(res, VramKind::ModTexture);
     if (timed) QueryPerformanceCounter(&t1);
 
     {
@@ -341,6 +343,7 @@ HRESULT STDMETHODCALLTYPE Dx12Device::CreateTexture3D(const D3D11_TEXTURE3D_DESC
         return E_FAIL;
     }
     DevName(res, L"wwmi mod texture");
+    VramLedger::Track(res, VramKind::ModTexture);
 
     WrapTexture3D* w = new WrapTexture3D();
     w->dx12 = res;

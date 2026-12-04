@@ -46,15 +46,18 @@ bool SectionReadsPipelineState(const wchar_t* fq)
 }
 
 namespace {
+std::atomic<int> g_chain_budget{ 400 };
+
 struct ComponentSections : SetState {
     std::mutex mtx;
     std::map<std::pair<int, int>, std::wstring> by_comp;
 };
 } // namespace
 
-std::wstring PortComponentSection(int mod_id, int comp_index, const std::wstring& tail, const std::wstring& ns)
+const std::wstring& PortComponentSection(int mod_id, int comp_index, const std::wstring& tail, const std::wstring& ns)
 {
-    if (ns.empty() || tail.empty()) return std::wstring();
+    static const std::wstring kNone;
+    if (ns.empty() || tail.empty()) return kNone;
     PortApi::EngineScope engine; // outermost, as everywhere: ResolveSection takes it again inside
     ComponentSections& sections = CurrentSet().State<ComponentSections>();
     std::lock_guard<std::mutex> lk(sections.mtx);
@@ -74,13 +77,14 @@ bool PortRunSection(const std::wstring& fq_section, PortHooks& hk, uint32_t inde
 #define PORT_STAGE(n, msg) \
     do { \
         static std::atomic<bool> _s{ false }; \
-        if (!_s.exchange(true)) logger::write("PORTDRAW stage %d: %s", (n), (msg)); \
+        if (!_s.load(std::memory_order_relaxed) && !_s.exchange(true)) \
+            logger::write("PORTDRAW stage %d: %s", (n), (msg)); \
     } while (0)
     PORT_STAGE(1, "entered PortRunSection");
     PortApi::ClearBoundLoading();
 
     struct Ctx {
-        std::wstring fq; // the section being executed, for the K8 trace
+        const std::wstring& fq; // the section being executed, for the K8 trace
         PortHooks* hk;
         const PortApi::DrawInfo* di = nullptr; // srv_gen_at_entry, set by RunSectionByName under its lock
         bool vb0_unmet = false; // positions or indices bound from a [Resource*] with no DX12 object yet
@@ -106,14 +110,15 @@ bool PortRunSection(const std::wstring& fq_section, PortHooks& hk, uint32_t inde
         }
     } ctx{ fq_section, &hk };
 
-    if (g_chain_trace.IsOpen() || logger::enabled(1))
+    const bool chain_lines =
+        logger::enabled(1) && (g_chain_budget.load(std::memory_order_relaxed) > 0 || t_trace_binds);
+    if (g_chain_trace.IsOpen() || chain_lines)
         PortApi::SetCommandObserver(
             [](const wchar_t* line, void* user) {
                 Ctx* c = (Ctx*)user;
                 g_chain_trace.Line("RunCommandList", c->fq.c_str(), line);
                 if (logger::enabled(1)) {
-                    static std::atomic<int> budget{ 400 };
-                    if (budget.fetch_sub(1) > 0 || t_trace_binds) {
+                    if (g_chain_budget.fetch_sub(1) > 0 || t_trace_binds) {
                         std::wstring cns;
                         if (line && line[0] == L'[') {
                             const wchar_t* close = wcschr(line, L']');

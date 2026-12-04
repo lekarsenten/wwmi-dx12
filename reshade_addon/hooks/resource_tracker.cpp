@@ -142,6 +142,11 @@ static bool IsBackBufferSized(command_list* cmd_list, resource res)
 void on_barrier(command_list* cmd_list, uint32_t count, const resource* res,
     [[maybe_unused]] const resource_usage* old_s, const resource_usage* new_s)
 {
+    if (g_addon.disabled) {
+        for (uint32_t i = 0; i < count; ++i)
+            if (res[i].handle) g_resources.NoteState(res[i].handle, (uint32_t)new_s[i]);
+        return;
+    }
     PROF(PROF_Barrier);
     HotPath::GpuNoteBarriers(count);
     CmdBlock* const blk = g_command_lists.Block(cmd_list);
@@ -196,7 +201,6 @@ bool on_create_resource(device*, resource_desc& desc, subresource_data*, resourc
 void on_init_resource(
     device*, const resource_desc& desc, const subresource_data* init_data, resource_usage, resource res)
 {
-    if (g_addon.disabled) return;
     g_hooks_stats.init_res_all.fetch_add(1, std::memory_order_relaxed);
     if (desc.type == resource_type::buffer) {
         ID3D12Resource* d3d12_res = reinterpret_cast<ID3D12Resource*>(res.handle);
@@ -228,7 +232,7 @@ void on_init_resource(
                         tw, th, desc.texture.levels, tf, (int)(init_data != nullptr));
             }
         }
-        if (init_data && init_data[0].data && res.handle)
+        if (init_data && init_data[0].data && res.handle && !g_addon.disabled)
             g_tex_upload.HashFromUpload(reinterpret_cast<ID3D12Resource*>(res.handle),
                 (const uint8_t*)init_data[0].data, init_data[0].row_pitch);
     }

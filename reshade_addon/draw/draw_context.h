@@ -57,6 +57,39 @@ struct BoneRoots {
     }
 };
 
+// The index buffer and first vertex buffer bound at this draw, and the mesh hash over its drawn index extent, each
+// asked once. A section run before the claim may rebind them: every ask compares with the registry and starts over
+// when they differ.
+struct DrawMesh {
+    ID3D12Resource* ib = nullptr;
+    uint64_t ib_va = 0;
+    uint32_t idx_bytes = 2;
+    ID3D12Resource* vb = nullptr;
+    uint64_t vb_va = 0;
+    uint32_t vb_stride = 0;
+    bool hashed = false;
+    uint32_t hash = 0;
+    const DrawMesh& Bound(reshade::api::command_list* cl)
+    {
+        const CmdState& st = g_command_lists.Gfx(cl);
+        const uint32_t idxb = st.ib.index_bytes ? st.ib.index_bytes : 2;
+        if (st.ib.res == ib && st.ib.va == ib_va && idxb == idx_bytes && st.vb[0].res == vb && st.vb[0].va == vb_va &&
+            st.vb[0].stride == vb_stride)
+            return *this;
+        ib = st.ib.res;
+        ib_va = st.ib.va;
+        idx_bytes = idxb;
+        vb = st.vb[0].res;
+        vb_va = st.vb[0].va;
+        vb_stride = st.vb[0].stride;
+        hashed = false;
+        return *this;
+    }
+    bool Complete() const { return ib && vb && vb_stride; }
+    uint32_t DrawnHash(const DrawArgs& da); // widening IbHash::Lookup over first_index + index_count; 0 = pending
+    uint32_t HashTo(uint32_t index_end) const; // IbHash::Lookup over a component's declared extent; after Bound
+};
+
 // The per-object CB (vs-cb2) the game bound at this draw.
 inline RootCbvBind ObjectCbOf(reshade::api::command_list* cl)
 {
@@ -89,4 +122,5 @@ struct DrawContext {
     unsigned x32_mid_skipped = 0;
     bool mod_switched_off = false; // its section drew nothing with $mod_enabled = 0: the game's draw
     RfxDrawState* rfx_shared = nullptr; // set: every section on this draw reads and writes this one
+    DrawMesh mesh;
 };

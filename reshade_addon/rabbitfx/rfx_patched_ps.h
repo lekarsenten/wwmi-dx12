@@ -9,9 +9,9 @@
 class RfxPatchedPsStore {
 public:
     CodeBlob Decensored(uint64_t src_pso) const;
-    CodeBlob Rfx(uint64_t src_pso, bool decensor) const;
+    CodeBlob Rfx(uint64_t src_pso, bool decensor, bool matcap = false) const;
     void SetDecensored(uint64_t src_pso, CodeBlob ps);
-    void SetRfx(uint64_t key, CodeBlob ps); // key: src_pso | decensor << 60
+    void SetRfx(uint64_t key, CodeBlob ps); // key: src_pso | decensor << 60 | matcap << 62
     void Forget(uint64_t src_pso);
 
 private:

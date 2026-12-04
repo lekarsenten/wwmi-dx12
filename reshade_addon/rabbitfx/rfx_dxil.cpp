@@ -173,6 +173,7 @@ const char kMipsType[] = "%\"class.Texture2D<vector<float, 4> >::mips_type\"";
 const char kBufType[] = "%\"class.Buffer<vector<float, 4> >\"";
 
 #include "rfx_glow_ir.inc"
+#include "rfx_matcap_ir.inc"
 
 void ReplaceAll(std::string& s, const std::string& from, const std::string& to)
 {
@@ -192,7 +193,6 @@ std::string Decensor(Module& m, int in_list_node, RfxDxilResult& out)
         const size_t e = m.t.find('\n', p + 1);
         return m.t.substr(p + key.size(), e - (p + key.size()));
     };
-#ifdef WWMI_DEBUG
     auto cb_ref = [&](const std::string& v) -> RfxCbRef {
         RfxCbRef r;
         static const char kEv[] = "extractvalue %dx.types.CBufRet.f32 %";
@@ -216,7 +216,6 @@ std::string Decensor(Module& m, int in_list_node, RfxDxilResult& out)
         return r;
     };
     out.opacity.clear();
-#endif
     auto cb_of = [&](const std::string& v) -> std::string {
         static const char kEv[] = "extractvalue %dx.types.CBufRet.f32 %";
         const std::string d = def_of(v);
@@ -265,9 +264,7 @@ std::string Decensor(Module& m, int in_list_node, RfxDxilResult& out)
             const std::string b = m.t.substr(b0, b1 - b0);
             const std::string cb = cb_of(a);
             if (cb.empty() || cb != cb_of(b)) continue;
-#ifdef WWMI_DEBUG
             out.opacity.push_back({ cb_ref(sw), cb_ref(a), cb_ref(b) });
-#endif
             m.t.replace(a0, a.size(), b);
             ++out.unveiled;
             break;
@@ -564,6 +561,103 @@ bool Cut(Module& m, const std::string& fn, int sig_node, const std::vector<RfxDx
     return true;
 }
 
+// The SSA values a function body line defines and reads: `  %12 = fmul fast float %10, %11` -> 12, {10, 11}.
+bool DefLine(const std::string& line, std::string& def, std::vector<std::string>& uses)
+{
+    uses.clear();
+    const size_t p = line.find_first_not_of(' ');
+    if (p == std::string::npos || line[p] != '%') return false;
+    const size_t eq = line.find(" = ", p);
+    if (eq == std::string::npos) return false;
+    def = line.substr(p, eq - p);
+    const size_t c = line.find(';', eq);
+    const std::string rhs = line.substr(eq + 3, c == std::string::npos ? std::string::npos : c - eq - 3);
+    for (size_t i = 0; (i = rhs.find('%', i)) != std::string::npos;) {
+        size_t j = i + 1;
+        while (j < rhs.size() && (isalnum((unsigned char)rhs[j]) || rhs[j] == '_' || rhs[j] == '.')) ++j;
+        if (j > i + 1 && (isdigit((unsigned char)rhs[i + 1]) || rhs.compare(i + 1, 3, "rfx") == 0))
+            uses.push_back(rhs.substr(i, j - i));
+        i = j;
+    }
+    return true;
+}
+
+long long SigElement(const Module& m, int list_node, const char* name, long long index);
+
+// The shader's world normal: in the entry block, the first `dot3(v, v)` -> `rsqrt` -> `v * rsqrt` whose v reads the
+// tangent basis (TEXCOORD10_centroid / TEXCOORD11_centroid) and not SV_Position. A normalised constant (a material's
+// flat normal) or the camera vector (the pixel's position) does not count. Values in n[0..2].
+bool WorldNormal(const std::string& entry, const std::vector<long long>& basis, long long pos, std::string n[3],
+    std::string& why)
+{
+    std::unordered_map<std::string, std::vector<std::string>> reads;
+    std::unordered_map<std::string, long long> input; // value -> the input element it loads
+    std::vector<std::string> lines;
+    for (size_t b = 0; b < entry.size();) {
+        size_t e = entry.find('\n', b);
+        if (e == std::string::npos) e = entry.size();
+        lines.push_back(entry.substr(b, e - b));
+        b = e + 1;
+    }
+    for (const auto& l : lines) {
+        std::string d;
+        std::vector<std::string> u;
+        if (!DefLine(l, d, u)) continue;
+        const std::string ld = "@dx.op.loadInput.f32(i32 4, i32 ";
+        if (const size_t k = l.find(ld); k != std::string::npos) input[d] = atoll(l.c_str() + k + ld.size());
+        reads[d] = u;
+    }
+    // Which of the basis and the position the values read, over everything they are computed from.
+    auto reads_inputs = [&](std::initializer_list<std::string> vs, bool& basis_read, bool& pos_read) {
+        std::vector<std::string> todo(vs);
+        std::unordered_map<std::string, bool> seen;
+        basis_read = false;
+        pos_read = false;
+        while (!todo.empty()) {
+            const std::string v = todo.back();
+            todo.pop_back();
+            if (seen[v]) continue;
+            seen[v] = true;
+            if (const auto in = input.find(v); in != input.end()) {
+                if (in->second == pos) pos_read = true;
+                if (std::find(basis.begin(), basis.end(), in->second) != basis.end()) basis_read = true;
+                continue;
+            }
+            const auto it = reads.find(v);
+            if (it != reads.end())
+                for (const auto& u : it->second) todo.push_back(u);
+        }
+    };
+    const std::string dot = "@dx.op.dot3.f32(i32 55, float ";
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const size_t k = lines[i].find(dot);
+        if (k == std::string::npos) continue;
+        std::string d;
+        std::vector<std::string> u;
+        if (!DefLine(lines[i], d, u) || u.size() != 6 || u[0] != u[3] || u[1] != u[4] || u[2] != u[5]) continue;
+        std::string rs;
+        std::string mul[3];
+        for (size_t j = i + 1; j < lines.size() && j < i + 16; ++j) {
+            std::string d2;
+            std::vector<std::string> u2;
+            if (!DefLine(lines[j], d2, u2)) continue;
+            if (rs.empty() && lines[j].find("@dx.op.unary.f32(i32 25, float " + d + ")") != std::string::npos) rs = d2;
+            else if (!rs.empty() && lines[j].find("= fmul fast float ") != std::string::npos && u2.size() == 2)
+                for (int c = 0; c < 3; ++c)
+                    if (mul[c].empty() && ((u2[0] == rs && u2[1] == u[c]) || (u2[1] == rs && u2[0] == u[c]))) mul[c] = d2;
+        }
+        if (rs.empty() || mul[0].empty() || mul[1].empty() || mul[2].empty()) continue;
+        bool basis_read;
+        bool pos_read;
+        reads_inputs({ u[0], u[1], u[2] }, basis_read, pos_read);
+        if (!basis_read || pos_read) continue;
+        for (int c = 0; c < 3; ++c) n[c] = mul[c];
+        return true;
+    }
+    why = "no normalised vector of the tangent basis in the entry block";
+    return false;
+}
+
 bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
 {
     std::string& why = out.why;
@@ -631,6 +725,7 @@ bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
     if (srv_list_node >= 0) srv_list = Operands(m.Node(srv_list_node));
     long long new_id = 0;
     bool glow_reg_taken = false;
+    bool matcap_reg_taken = false;
     for (const auto& rec_ref : srv_list) {
         const auto f = Operands(m.Node(NodeRef(rec_ref)));
         long long id;
@@ -656,6 +751,8 @@ bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
             return false;
         }
         if (over(spec.glow_reg) || over(spec.params_reg)) glow_reg_taken = true;
+        for (unsigned r : spec.matcap_reg)
+            if (over(r) || over(spec.params_reg)) matcap_reg_taken = true;
         if ((unsigned)(lower + range - 1) > out.srv_max_reg) out.srv_max_reg = (unsigned)(lower + range - 1);
     }
     long long smp_id = -1;
@@ -754,6 +851,73 @@ bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
     }
     out.has_glow = out.glow_why.empty();
 
+    // ---- matcap: the world normal, cb0 (the View buffer: rows 12..14 to view space), and o0.xyz / o3.xyz
+    // each stored once, in the block that returns ------------------------------------------------------
+    std::string mc_n[3];
+    long long cb0_id = -1;
+    size_t mc_block = std::string::npos;
+    size_t mc_ret = std::string::npos;
+    if (!spec.matcap)
+        out.matcap_why = "off";
+    else if (matcap_reg_taken)
+        out.matcap_why = "a matcap register or t" + std::to_string(spec.params_reg) + " already declared";
+    else if (smp_id < 0)
+        out.matcap_why = "no plain sampler";
+    else if (o_sig[0] < 0 || o_sig[1] < 0)
+        out.matcap_why = "no float SV_Target0 + SV_Target3";
+    if (spec.matcap && out.matcap_why.empty()) {
+        if (const int cb_list_node = NodeRef(rops[2]); cb_list_node >= 0)
+            for (const auto& rec_ref : Operands(m.Node(cb_list_node))) {
+                const auto f = Operands(m.Node(NodeRef(rec_ref)));
+                long long id;
+                long long space;
+                long long lower;
+                long long size;
+                if (f.size() >= 7 && IntOf(f[0], id) && IntOf(f[3], space) && IntOf(f[4], lower) && IntOf(f[6], size) &&
+                    space == 0 && lower == 0 && size >= 15 * 16)
+                    cb0_id = id;
+            }
+        const size_t def = m.t.find("\ndefine void " + fn + "(");
+        const size_t body = def == std::string::npos ? def : m.t.find("{\n", def);
+        const size_t end = body == std::string::npos ? body : m.t.find("\n}\n", body);
+        if (cb0_id < 0)
+            out.matcap_why = "no cb0 of 15 rows or more";
+        else if (end == std::string::npos)
+            out.matcap_why = "no function body";
+        else {
+            const size_t first_label = m.t.find("\n; <label>:", body);
+            const size_t entry_end = first_label < end ? first_label : end;
+            std::vector<long long> basis;
+            for (const char* name : { "TEXCOORD10_centroid", "TEXCOORD11_centroid" })
+                if (const long long id = SigElement(m, in_list_node, name, 0); id >= 0) basis.push_back(id);
+            const long long pos = SigElement(m, in_list_node, "SV_Position", 0);
+            std::string nwhy;
+            if (basis.empty())
+                out.matcap_why = "no tangent basis input (TEXCOORD10_centroid / TEXCOORD11_centroid)";
+            else if (!WorldNormal(m.t.substr(body + 2, entry_end - body - 2), basis, pos, mc_n, nwhy))
+                out.matcap_why = nwhy;
+            mc_ret = m.t.rfind("\n  ret void", end);
+            mc_block = mc_ret == std::string::npos ? mc_ret : m.t.rfind("\n; <label>:", mc_ret);
+            if (mc_block == std::string::npos || mc_block < body) mc_block = body;
+            for (int o = 0; o < 2 && out.matcap_why.empty(); ++o)
+                for (int c = 0; c < 3; ++c) {
+                    const std::string pfx = store_prefix(o_sig[o], c);
+                    const size_t store_at = m.t.find(pfx, body);
+                    if (store_at == std::string::npos || store_at > end || m.t.find(pfx, store_at + 1) < end) {
+                        out.matcap_why = "SV_Target" + std::to_string(o ? 3 : 0) + " column " + std::to_string(c) +
+                            " is not stored exactly once";
+                        break;
+                    }
+                    if (mc_ret == std::string::npos || store_at < mc_block || store_at > mc_ret) {
+                        out.matcap_why = "SV_Target" + std::to_string(o ? 3 : 0) + " column " + std::to_string(c) +
+                            " is not stored in the block that returns";
+                        break;
+                    }
+                }
+        }
+    }
+    out.has_matcap = spec.matcap && out.matcap_why.empty();
+
     // The uv element's used mask (tag 3) must cover x and y. The tag node may be shared: never edit it.
     {
         std::vector<std::string> tags;
@@ -783,9 +947,11 @@ bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
         }
     }
     // ---- the new SRV records --------------------------------------------------------------------
-    const long long fx_id = new_id;
-    const long long glow_id = new_id + 1;
-    const long long prm_id = new_id + 2;
+    long long next_id = new_id;
+    const long long fx_id = next_id++;
+    const long long glow_id = out.has_glow ? next_id++ : -1;
+    const long long prm_id = out.has_glow || out.has_matcap ? next_id++ : -1;
+    const long long mc_id = next_id; // + 0..3: spec.matcap_reg[0..3]
     {
         const int tag = m.AddNode("!{i32 0, i32 9}"); // element type: float
         auto add_srv = [&](long long id, const char* type, unsigned reg, int shape) {
@@ -795,10 +961,10 @@ bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
             srv_list.push_back("!" + std::to_string(rec));
         };
         add_srv(fx_id, kTexType, spec.fx_reg, 2); // shape 2 = Texture2D
-        if (out.has_glow) {
-            add_srv(glow_id, kTexType, spec.glow_reg, 2);
-            add_srv(prm_id, kBufType, spec.params_reg, 10);
-        } // shape 10 = typed Buffer
+        if (out.has_glow) add_srv(glow_id, kTexType, spec.glow_reg, 2);
+        if (out.has_glow || out.has_matcap) add_srv(prm_id, kBufType, spec.params_reg, 10); // shape 10 = typed Buffer
+        if (out.has_matcap)
+            for (int i = 0; i < 4; ++i) add_srv(mc_id + i, kTexType, spec.matcap_reg[i], 2);
         if (srv_list_node >= 0)
             m.SetNode(srv_list_node, "!" + std::to_string(srv_list_node) + " = " + Join(srv_list));
         else {
@@ -809,17 +975,22 @@ bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
     // ---- types and declarations the injection needs, placed before the function -----------------
     std::string pre;
     auto need_type = [&](const std::string& name, const std::string& body) {
-        if (m.t.find("\n" + name + " = type") == std::string::npos) pre += name + " = type " + body + "\n";
+        if (m.t.find("\n" + name + " = type") == std::string::npos && ("\n" + pre).find("\n" + name + " = type") ==
+            std::string::npos)
+            pre += name + " = type " + body + "\n";
     };
     need_type("%dx.types.Handle", "{ i8* }");
     need_type("%dx.types.ResRet.f32", "{ float, float, float, float, i32 }");
     need_type("%dx.types.Dimensions", "{ i32, i32, i32, i32 }");
     need_type(kTexType, std::string("{ <4 x float>, ") + kMipsType + " }");
     need_type(kMipsType, "{ i32 }");
-    if (out.has_glow) need_type(kBufType, "{ <4 x float> }");
+    if (out.has_glow || out.has_matcap) need_type(kBufType, "{ <4 x float> }");
+    if (out.has_matcap)
+        for (const auto& ty : kRfxMatcapTypes) need_type(ty[0], ty[1]);
     // A declaration's parameter list opens `(i32,` (the opcode's TYPE); a call's opens `(i32 <opcode>,`.
     auto need_decl = [&](const char* name, const char* decl) {
-        if (m.t.find(std::string("@dx.op.") + name + "(i32,") == std::string::npos) pre += std::string(decl) + "\n";
+        const std::string key = std::string("@dx.op.") + name + "(i32,";
+        if (m.t.find(key) == std::string::npos && pre.find(key) == std::string::npos) pre += std::string(decl) + "\n";
     };
     need_decl("loadInput.f32", "declare float @dx.op.loadInput.f32(i32, i32, i32, i8, i32) nounwind readnone");
     need_decl("getDimensions",
@@ -836,6 +1007,8 @@ bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
         need_decl("unary.f32", "declare float @dx.op.unary.f32(i32, float) nounwind readnone");
         need_decl("binary.f32", "declare float @dx.op.binary.f32(i32, float, float) nounwind readnone");
     }
+    if (out.has_matcap)
+        for (const auto& d : kRfxMatcapDecls) need_decl(d[0] + 6, d[1]); // past "dx.op."
 
     if (out.has_glow) {
         int k = 0;
@@ -858,8 +1031,51 @@ bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
             }
     }
 
-    // ---- the injection, at the function's entry -------------------------------------------------
+    // ---- matcap: the six o0.xyz / o3.xyz stores move in front of `ret void`, behind the block that reads
+    // what they stored (after the glow's selects, as the ini's z-named group runs after RabbitFX's) -------
     const std::string sig = std::to_string(uv_sig);
+    if (out.has_matcap) {
+        std::string vals[2][3];
+        for (int o = 0; o < 2; ++o)
+            for (int c = 0; c < 3; ++c) {
+                const std::string pfx = store_prefix(o_sig[o], c);
+                const size_t store_at = m.t.find(pfx);
+                const size_t v0 = store_at + pfx.size();
+                vals[o][c] = m.t.substr(v0, m.t.find(')', v0) - v0);
+                const size_t ls = m.t.rfind('\n', store_at) + 1;
+                m.t.erase(ls, m.t.find('\n', store_at) + 1 - ls);
+            }
+        std::string g;
+        for (const char* l : kRfxMatcapIr) g += l;
+        static const char* const kN[3] = { "@NX@", "@NY@", "@NZ@" };
+        static const char* const kE[3] = { "@E0@", "@E1@", "@E2@" };
+        static const char* const kB[3] = { "@B0@", "@B1@", "@B2@" };
+        for (int c = 0; c < 3; ++c) {
+            ReplaceAll(g, kN[c], mc_n[c]);
+            ReplaceAll(g, kE[c], vals[0][c]);
+            ReplaceAll(g, kB[c], vals[1][c]);
+        }
+        ReplaceAll(g, "@T52@", std::to_string(prm_id));
+        for (int i = 0; i < 4; ++i) ReplaceAll(g, "@T" + std::to_string(53 + i) + "@", std::to_string(mc_id + i));
+        ReplaceAll(g, "@SMPID@", std::to_string(smp_id));
+        ReplaceAll(g, "@SMPREG@", std::to_string(smp_reg));
+        ReplaceAll(g, "@CB0ID@", std::to_string(cb0_id));
+        ReplaceAll(g, "@UVSIG@", sig);
+        // The generated block names its registers 52..56; the spec's go in their place.
+        ReplaceAll(g, ", i32 52, i1 false)", ", i32 " + std::to_string(spec.params_reg) + ", i1 false)");
+        for (int i = 0; i < 4; ++i)
+            ReplaceAll(g, ", i32 " + std::to_string(53 + i) + ", i1 false)",
+                ", i32 " + std::to_string(spec.matcap_reg[i]) + ", i1 false)");
+        for (int o = 0; o < 2; ++o)
+            for (int c = 0; c < 3; ++c)
+                g += "  " + store_prefix(o_sig[o], c) + (o ? kRfxMatcapO3[c] : kRfxMatcapO0[c]) + ")\n";
+        const size_t def = m.t.find("\ndefine void " + fn + "(");
+        const size_t end = m.t.find("\n}\n", def);
+        const size_t ret = m.t.rfind("\n  ret void", end);
+        m.t.insert(ret + 1, g);
+    }
+
+    // ---- the injection, at the function's entry -------------------------------------------------
     const std::string id = std::to_string(fx_id);
     const std::string reg = std::to_string(spec.fx_reg);
     std::string b;
@@ -931,6 +1147,10 @@ bool PatchText(Module& m, const RfxDxilSpec& spec, RfxDxilResult& out)
                     std::to_string(spec.glow_reg) + " / t" + std::to_string(spec.params_reg) + ", o0 = output " +
                     std::to_string(o_sig[0]) + ", o3 = output " + std::to_string(o_sig[1])
                       : "NOT patched (" + out.glow_why + ")") +
+        "; matcap: " +
+        (out.has_matcap ? "SRV ids " + std::to_string(mc_id) + ".." + std::to_string(mc_id + 3) + ", normal " + mc_n[0] +
+                    " " + mc_n[1] + " " + mc_n[2] + ", cb0 range " + std::to_string(cb0_id)
+                        : spec.matcap ? "NOT patched (" + out.matcap_why + ")" : std::string("off")) +
         "; decensor: " + dc_why;
     return true;
 }

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <ctime>
 #include <locale.h>
+#include <string>
 
 namespace logger {
 
@@ -11,6 +12,8 @@ namespace logger {
 void init(const wchar_t* log_path);
 // Copy the log as written so far to dst; 0, or the Win32 error.
 DWORD copy_to(const wchar_t* dst);
+// Rename the open log to dst and go on writing there; 0, or the Win32 error (then the old name goes on).
+DWORD move_to(const wchar_t* dst);
 
 extern int g_level; // 0 = off, and 0 is the default
 extern const char* g_build_id; // set once at init; emitted whenever the log first opens up

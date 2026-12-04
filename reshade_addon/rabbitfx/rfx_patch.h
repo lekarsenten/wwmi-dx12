@@ -20,6 +20,9 @@ constexpr unsigned kRfxCutoutReg = 51;
 constexpr unsigned kRfxParamsReg = 52; // ours: the ini's t120 is outside the game's t0..t63 table
 constexpr unsigned kRfxIniOnParam = 172; // y172: the patched shader reads t50 / t51
 constexpr unsigned kRfxIniShiftParam = 217; // x217..w217: hue, saturation, value, brightness
+constexpr unsigned kRfxMatcapIniReg = 124; // KatFXMatcap's ps-t124..t127: matcap 2, matcap 1, mask 1, mask 2
+constexpr unsigned kRfxMatcapReg[4] = { 53, 54, 55, 56 }; // ours for them, inside the game's t0..t63 table
+constexpr unsigned kRfxMatcapParam = 125; // x125..w125 and x126..w126: blends, opacities, strengths, mask opacities
 constexpr const wchar_t* kRfxNamespace = L"RabbitFX";
 constexpr const wchar_t* kRfxRegexGroup = L"Main"; // [ShaderRegexMain]: the blocks the patch reproduces
 
@@ -35,8 +38,9 @@ struct RfxPatchedPs; // a pixel shader as patched, or a patch that failed: said 
 // decensor-only patch (settles into PipelineRegistry::SetDecensorVariant) and the UID cuts (SetUidVariant).
 class RfxPatchWorker {
 public:
-    ID3D12PipelineState* Variant(
-        reshade::api::device* dev, uint64_t src_pso, unsigned* ps_max_srv_reg, bool* has_glow, bool decensor);
+    // matcap: the variant also carries the matcap block (where the shader takes it: *has_matcap).
+    ID3D12PipelineState* Variant(reshade::api::device* dev, uint64_t src_pso, unsigned* ps_max_srv_reg, bool* has_glow,
+        bool decensor, bool matcap = false, bool* has_matcap = nullptr);
     void QueueDecensor(reshade::api::device* dev, uint64_t src_pso);
     // The disk cache holds a decensor patch that changed this pixel shader: one decensored in an earlier session.
     bool DecensorCached(uint64_t ps_hash);
@@ -52,6 +56,7 @@ private:
         ID3D12PipelineState* pso;
         unsigned max_reg; // the source PS's highest t-register
         bool has_glow;
+        bool has_matcap;
     };
     struct Job {
         reshade::api::device* dev;
@@ -62,6 +67,7 @@ private:
         bool inject = true;
         std::vector<RfxDxilCut> cuts; // not empty: a UID-cut job (inject and decensor false)
         uint32_t target = 0; // its back buffer size, width << 16 | height
+        bool matcap = false;
     };
     struct Thread {
         std::thread t;

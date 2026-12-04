@@ -281,9 +281,10 @@ void CharacterRecognition::NoteClaimedIbHash(uint32_t ib_hash)
     claimed_ibhash_.insert(ib_hash);
 }
 
-std::shared_ptr<const std::unordered_set<uint32_t>> CharacterRecognition::SkipVbHashes()
+std::shared_ptr<const std::unordered_set<uint32_t>> CharacterRecognition::SkipVbHashes(uint32_t* gen)
 {
     std::lock_guard l(skip_vbhash_mutex_);
+    *gen = skip_vbhash_gen_.load(std::memory_order_relaxed);
     return skip_vbhash_;
 }
 
@@ -292,6 +293,7 @@ void CharacterRecognition::SetSkipVbHashes(std::shared_ptr<const std::unordered_
     std::lock_guard l(skip_vbhash_mutex_);
     skip_vbhash_ = std::move(hashes);
     skip_vbhash_any_ = skip_vbhash_ != nullptr;
+    skip_vbhash_gen_.fetch_add(1);
 }
 
 std::shared_ptr<const std::unordered_set<uint32_t>> CharacterRecognition::SmallMeshHashes(uint32_t* gen)

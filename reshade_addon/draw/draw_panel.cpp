@@ -1,4 +1,4 @@
-// draw_panel.cpp -- the overlay's INJECTION section (B2..B23): the stalker's findings, the draw path's toggles,
+// draw_panel.cpp -- the overlay's INJECTION section (B2..B24): the stalker's findings, the draw path's toggles,
 // the per-component isolate list, the present log.
 #include <imgui.h>
 #include "../ui/overlay.h"
@@ -6,6 +6,7 @@
 #include "draw_toggles.h"
 #include "../instrumentation/diag_gate.h"
 #include "../instrumentation/diag_arms.h"
+#include "../instrumentation/ab_test.h"
 #include "../instrumentation/uav_stalker.h"
 #include "../core/log.h"
 #include "../mods/component_table.h"
@@ -92,6 +93,17 @@ void DrawInjectionPanel()
         NCheckbox("B21",
             "Put the game's state back once after a run of mod compute work, not after every dispatch and copy",
             &MigotoPort::g_lazy_restore);
+        NCheckbox("B25", "Keep each texture's upload layout (one-subresource textures, IniParams)",
+            &MigotoPort::g_upload_footprint_cache);
+        NCheckbox("B26", "Faster mod script commands (if, $var =, checktextureoverride)", &MigotoPort::g_own_command_run);
+        static const bool s_ab_options =
+            (AbTest::Register(AbMeter::kNone, "B21 one state restore after mod compute work", &MigotoPort::g_lazy_restore),
+                AbTest::Register(AbMeter::kTextureUpload, "B25 kept texture upload layout",
+                    &MigotoPort::g_upload_footprint_cache),
+                AbTest::Register(AbMeter::kNone, "B26 faster mod script commands", &MigotoPort::g_own_command_run),
+                true);
+        (void)s_ab_options;
+        AbTest::DrawControls("B24");
         if (NButton("B15", "Log merged-blend draws (8 frames)")) g_diag_arms.log_merged.store(8);
         NCheckbox(
             "B16", "Hide UNCLAIMED char draws (shadow/LOD proxy) [clone test]", &g_draw_toggles.hide_unclaimed_char);

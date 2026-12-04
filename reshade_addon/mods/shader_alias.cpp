@@ -6,6 +6,7 @@
 #include "../draw/draw_toggles.h"
 #include "../hooks/command_list_registry.h"
 #include "../shapekeys/sk_toggles.h"
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -279,4 +280,36 @@ bool RunShaderOverrides(uint64_t shader_hash, const PortApi::DrawInfo* draw, com
                 (unsigned long long)shader_hash, (unsigned long long)paired, (int)ran, (int)di.skip);
     }
     return ran && di.skip;
+}
+
+namespace {
+
+struct OverrideMemo {
+    uint64_t vs = 0;
+    uint64_t ps = 0;
+    uint64_t gs = 0;
+    const void* set = nullptr;
+    bool alias = false;
+    bool none = false;
+    bool used = false;
+};
+
+} // namespace
+
+bool ShaderOverridesNone(uint64_t vs, uint64_t ps, uint64_t gs)
+{
+#ifdef WWMI_DEBUG
+    if (g_pipe_alias_any.load(std::memory_order_relaxed)) return false;
+#endif
+    thread_local std::array<OverrideMemo, 256> t_memo{};
+    const void* const set = PortApi::OverrideHashesToken();
+    const bool alias = g_sk_toggles.shader_hash_alias;
+    const uint64_t k = vs ^ (ps * 0x9E3779B97F4A7C15ull) ^ (gs * 0xC2B2AE3D27D4EB4Full);
+    OverrideMemo& m = t_memo[(k ^ (k >> 29)) & 255];
+    if (m.used && m.vs == vs && m.ps == ps && m.gs == gs && m.set == set && m.alias == alias) return m.none;
+    bool none = true;
+    for (const uint64_t h : { vs, ps, gs })
+        if (h && (PortApi::ShaderOverrideMatches(h) || PortApi::ShaderOverrideMatches(PairedShaderHash(h)))) none = false;
+    m = OverrideMemo{ vs, ps, gs, set, alias, none, true };
+    return none;
 }

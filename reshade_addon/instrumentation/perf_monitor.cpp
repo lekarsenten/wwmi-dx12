@@ -14,32 +14,17 @@
 #include "../textures/mod_texture_store.h"
 #include "../mods/mod_registry.h"
 #include "../mods/mod_set.h"
+#include "../core/utils.h"
+#include "../core/vram_ledger.h"
+#include "../draw/draw_sectex.h"
 
 PerfMonitor g_perf;
 
 namespace {
 
-constexpr double kMB = 1024.0 * 1024.0;
-constexpr double kGB = 1024.0 * 1024.0 * 1024.0;
-
 const char* OnOff(bool v)
 {
     return v ? "on" : "off";
-}
-
-std::string Utf8(const std::wstring& w)
-{
-    if (w.empty()) return std::string();
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-    std::string s((size_t)(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-std::wstring LogDir()
-{
-    const size_t slash = g_settings.ini_path.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? std::wstring() : g_settings.ini_path.substr(0, slash + 1);
 }
 
 const char* StepName(int i)
@@ -55,10 +40,21 @@ double StepNet(const PerfStep& s)
     return net > 0.0 ? net : 0.0;
 }
 
-double ThreadNet(const PerfThread& t)
+double StepsNet(const PerfThread& t)
 {
     const double net = t.self_ms - t.scopes * g_prof_percall_ns / 1e6;
     return net > 0.0 ? net : 0.0;
+}
+
+double HooksNet(const PerfThread& t)
+{
+    const double net = t.hook_ms - (t.hooks + t.scopes) * g_prof_percall_ns / 1e6;
+    return net > 0.0 ? net : 0.0;
+}
+
+double ThreadNet(const PerfThread& t)
+{
+    return (std::max)(StepsNet(t), HooksNet(t));
 }
 
 } // namespace
@@ -101,6 +97,8 @@ void PerfSpan::Add(const PerfFrame& f)
         if (here) m.tid = x.tid;
         m.self_ms += ((here ? x.self_ms : 0.0) - m.self_ms) * inv;
         m.scopes += ((here ? x.scopes : 0.0) - m.scopes) * inv;
+        m.hook_ms += ((here ? x.hook_ms : 0.0) - m.hook_ms) * inv;
+        m.hooks += ((here ? x.hooks : 0.0) - m.hooks) * inv;
         for (int i = 0; i < PROF_COUNT; ++i) m.step_ms[i] += ((here ? x.step_ms[i] : 0.0) - m.step_ms[i]) * inv;
     }
     for (int k = 0; k < GT_COUNT; ++k) {
@@ -122,12 +120,14 @@ PerfFigures PerfFigures::Of(const PerfSpan& s, double seconds)
     for (int t = 0; t < s.n_threads; ++t) {
         const PerfThread& th = s.threads[t];
         const double net = ThreadNet(th);
-        r.timers_ms += th.scopes * g_prof_percall_ns / 1e6;
+        r.timers_ms += (th.scopes + th.hooks) * g_prof_percall_ns / 1e6;
         r.cpu_all_ms += net;
-        if (th.self_ms > 0.001) ++r.cpu_threads;
+        if (th.hook_ms > 0.0) r.cpu_whole = true;
+        if (th.self_ms > 0.001 || th.hook_ms > 0.001) ++r.cpu_threads;
         if (net > r.cpu_busiest_ms) {
             r.cpu_busiest_ms = net;
             r.cpu_busiest_tid = th.tid;
+            r.cpu_busiest_steps_ms = StepsNet(th);
         }
     }
     for (int i = 0; i < PROF_COUNT; ++i) {
@@ -158,6 +158,15 @@ double PerfFpsGain(double frame_ms, double cost_ms)
 void PerfMonitor::RequestReport()
 {
     report_request_.store(true, std::memory_order_relaxed);
+}
+
+void PerfMonitor::RequestReportWithProfiler()
+{
+    if (!g_prof_enabled) {
+        prof_for_report_ = true;
+        g_prof_enabled = true;
+    }
+    RequestReport();
 }
 
 bool PerfMonitor::ReportRunning() const
@@ -262,6 +271,8 @@ void PerfMonitor::Drain(double frame_ms)
         th.tid = g_prof_tid[t].load(std::memory_order_relaxed);
         th.self_ms = 0.0;
         th.scopes = 0.0;
+        th.hook_ms = (double)g_prof_hook_ns_t[t].exchange(0, std::memory_order_relaxed) / 1e6;
+        th.hooks = (double)g_prof_hook_n_t[t].exchange(0, std::memory_order_relaxed);
         for (int i = 0; i < PROF_COUNT; ++i) {
             const double incl = (double)g_prof_ns_t[t][i].exchange(0, std::memory_order_relaxed) / 1e6;
             const double self = (double)g_prof_self_ns_t[t][i].exchange(0, std::memory_order_relaxed) / 1e6;
@@ -328,10 +339,11 @@ void PerfMonitor::StartReport(int64_t now)
     r.gt_dropped0 = g_gpu_timer_stats.dropped.load(std::memory_order_relaxed);
     r.gt_untimed0 = g_gpu_timer_stats.untimed.load(std::memory_order_relaxed);
     PortApi::CommandCostMark();
+    PortApi::ListRunsMark();
     r.mem_start = mem_;
     r.have_mem_start = have_mem_;
     r.debug_was = g_debug;
-    if (g_debug) SetDiagnostics(false, g_log_verbosity);
+    if (g_debug) SetDiagnostics(false);
     report_left_ = kReportSeconds;
 }
 
@@ -339,17 +351,17 @@ void PerfMonitor::EndReport()
 {
     report_.active = false;
     report_left_ = 0.0;
-    if (report_.debug_was) SetDiagnostics(true, g_log_verbosity);
+    PortApi::ListRunsStop();
+    if (report_.debug_was) SetDiagnostics(true);
+    if (prof_for_report_) {
+        prof_for_report_ = false;
+        g_prof_enabled = false;
+    }
 }
 
 void PerfMonitor::FinishReport(int64_t now, int64_t freq)
 {
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    wchar_t name[64];
-    swprintf_s(name, L"wwmi_dx12_perf_%04d%02d%02d_%02d%02d%02d.txt", st.wYear, st.wMonth, st.wDay, st.wHour,
-        st.wMinute, st.wSecond);
-    const std::wstring path = LogDir() + name;
+    const std::wstring path = GameDir() + L"wwmi_dx12_perf_" + FileStamp() + L".txt";
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"w") == 0 && f) {
         WriteReport(f, (double)(now - report_.start) / (double)freq);
@@ -366,11 +378,8 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
     ModSetRef set_ref;
     const PerfReportRun& r = report_;
     const PerfFigures s = PerfFigures::Of(r.span, seconds);
-    SYSTEMTIME st;
-    GetLocalTime(&st);
     std::fprintf(f, "WWMI-DX12 performance report\n");
-    std::fprintf(f, "Add-on %s (build %s), %04d-%02d-%02d %02d:%02d:%02d\n", WWMI_VERSION, WWMI_BUILD_SHA, st.wYear,
-        st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    std::fprintf(f, "Addon %s (build %s), %s\n", WWMI_VERSION, WWMI_BUILD_SHA, TextStamp().c_str());
     std::fprintf(f, "Measured for %.1f s: %d frames.%s\n\n", seconds, s.frames,
         r.debug_was ? " The debug log was off while measuring and is back on." : "");
 
@@ -407,9 +416,14 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
             f, "%s %s %.0f%%", k ? " |" : "", kBandName[k], total_ms > 0.0 ? 100.0 * band_ms[k] / total_ms : 0.0);
     std::fprintf(f, "\n\n");
 
-    std::fprintf(f, "WHAT THE ADD-ON COSTS\n");
+    std::fprintf(f, "WHAT THE ADDON COSTS\n");
     std::fprintf(f, "  Processor      %.2f ms a frame on its busiest thread -- without it, up to %.1f FPS more\n",
         s.cpu_busiest_ms, PerfFpsGain(s.frame_ms, s.cpu_busiest_ms));
+    if (s.cpu_whole)
+        std::fprintf(f, "                 whole calls into the addon, %.2f ms of it in the timed steps below\n",
+            s.cpu_busiest_steps_ms);
+    else
+        std::fprintf(f, "                 the timed steps below only: time between them is not counted\n");
     std::fprintf(f, "                 %.2f ms a frame over the %d threads it ran on\n", s.cpu_all_ms, s.cpu_threads);
     if (s.gpu_read)
         std::fprintf(f, "  Graphics card  %.2f ms a frame -- without it, up to %.1f FPS more\n", s.gpu_ms,
@@ -436,13 +450,28 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
     std::fprintf(f, "MEMORY              now          at the start   highest while measured\n");
     const PerfMemory& m0 = r.mem_start;
     std::fprintf(f, "  Video memory     %6.2f GiB   %6.2f GiB     %6.2f GiB   of %.2f GiB available (%.0f%%)\n",
-        mem_.vram_used / kGB, r.have_mem_start ? m0.vram_used / kGB : 0.0, mem_peak_.vram_used / kGB,
-        mem_.vram_budget / kGB, mem_.vram_budget ? 100.0 * (double)mem_.vram_used / (double)mem_.vram_budget : 0.0);
+        mem_.vram_used / kGiB, r.have_mem_start ? m0.vram_used / kGiB : 0.0, mem_peak_.vram_used / kGiB,
+        mem_.vram_budget / kGiB, mem_.vram_budget ? 100.0 * (double)mem_.vram_used / (double)mem_.vram_budget : 0.0);
     std::fprintf(f, "  Shared memory    %6.2f GiB   %6.2f GiB     %6.2f GiB   system memory the graphics card uses\n",
-        mem_.shared_used / kGB, r.have_mem_start ? m0.shared_used / kGB : 0.0, mem_peak_.shared_used / kGB);
+        mem_.shared_used / kGiB, r.have_mem_start ? m0.shared_used / kGiB : 0.0, mem_peak_.shared_used / kGiB);
     std::fprintf(f, "  Game memory      %6.2f GiB   %6.2f GiB     %6.2f GiB   in use %.2f GiB\n",
-        mem_.game_private / kGB, r.have_mem_start ? m0.game_private / kGB : 0.0, mem_peak_.game_private / kGB,
-        mem_.game_working_set / kGB);
+        mem_.game_private / kGiB, r.have_mem_start ? m0.game_private / kGiB : 0.0, mem_peak_.game_private / kGiB,
+        mem_.game_working_set / kGiB);
+    {
+        const VramLedger::Totals vl = VramLedger::Now();
+        std::fprintf(f, "  The addon's own %6.2f GiB   in video memory --", vl.video_all / kGiB);
+        for (int k = 0; k < (int)VramKind::Count; ++k)
+            std::fprintf(f, "%s %s %.2f", k ? "," : "", VramLedger::Name((VramKind)k), vl.video[k] / kGiB);
+        std::fprintf(f, "; %.2f GiB more in system memory\n", vl.system / kGiB);
+        const SectionTexturePublisher::Held held = g_section_textures.CarryHeld();
+        std::fprintf(f,
+            "  Game textures the addon keeps referenced: %u (%.2f GiB), %u of them (%.2f GiB) released by the game "
+            "and kept only by the addon\n",
+            held.textures, held.bytes / kGiB, held.alone, held.alone_bytes / kGiB);
+        const SectionTexturePublisher::SweptTotal swept = g_section_textures.CarrySweptTotal();
+        std::fprintf(f, "  Game textures the addon let go of after the game released them, this session: %llu (%.2f GiB)\n",
+            (unsigned long long)swept.textures, swept.bytes / kGiB);
+    }
     std::fprintf(f, "\n");
 
     const int mods = Mods().DiscoveredCount();
@@ -455,11 +484,15 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
     std::fprintf(f, "  A12 Mod textures in the background: %s\n", OnOff(g_settings.tex_deferred));
     std::fprintf(f, "  A13 Look-alike texture matches: %s\n", OnOff(g_settings.texlod_resemblance));
     std::fprintf(f, "  A14 Texture match cache: %s\n", OnOff(g_settings.texlod_cache));
+    std::fprintf(f, "  A26 Wrong texture matches taken back: %s\n", OnOff(g_settings.seed_retractions));
     std::fprintf(f, "  A16 Mod buffers in video memory: %s\n", OnOff(MigotoPort::g_buffers_in_vram));
     std::fprintf(f, "  A19 Mod texture budget: %s\n", TexBudgetName(g_settings.tex_mod_budget));
+    if (g_settings.tex_mod_budget == kTexBudgetBalanced)
+        std::fprintf(f, "  A25 Vanilla share of video memory: %d%% of the budget\n", g_settings.tex_game_share);
     std::fprintf(f, "  A20 Mod textures follow the game's distance sizes: %s\n", OnOff(g_settings.tex_distance));
     std::fprintf(f, "  A22 Shape keys, this game's batch sizes: %s\n", OnOff(g_sk_toggles.game_batches));
     std::fprintf(f, "  A23 Texture filters: %s\n", OnOff(g_tex_toggles.dhash_filters));
+    std::fprintf(f, "  A24 Background work at low priority: %s\n", OnOff(g_settings.workers_low_priority));
     {
         const TexGc::Reading& vr = g_tex_gc.Now();
         if (vr.valid) {
@@ -487,13 +520,7 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
     std::fprintf(
         f, "  Resources created                      %8.1f\n", pf(g1.resources_created, r.gw0.resources_created));
     std::fprintf(f, "  Resource pool swaps                    %8.1f\n", pf(g1.pool_swaps, r.gw0.pool_swaps));
-    std::fprintf(f, "  Draws and compute added by mods        %8.1f\n", pf(g1.injected_draws, r.gw0.injected_draws));
-    std::fprintf(f, "  Section scripts   reused %7.1f   recorded again %7.1f   run in full %7.1f\n",
-        pf(g1.replay_top_replayed, r.gw0.replay_top_replayed), pf(g1.replay_top_recorded, r.gw0.replay_top_recorded),
-        pf(g1.replay_top_plain, r.gw0.replay_top_plain));
-    std::fprintf(f, "  Called scripts    reused %7.1f   recorded again %7.1f   run in full %7.1f\n\n",
-        pf(g1.replay_sub_replayed, r.gw0.replay_sub_replayed), pf(g1.replay_sub_recorded, r.gw0.replay_sub_recorded),
-        pf(g1.replay_sub_plain, r.gw0.replay_sub_plain));
+    std::fprintf(f, "  Draws and compute added by mods        %8.1f\n\n", pf(g1.injected_draws, r.gw0.injected_draws));
 
     static const char* const kGwNames[PGW_COUNT] = {
         "Buffer copies by mod scripts",
@@ -516,14 +543,14 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
         const double n = (double)(g_gw_n[k].load(std::memory_order_relaxed) - r.gw_n0[k]) * inv;
         if (kGwBytes[k])
             std::fprintf(f, "  %-48s %8.1f  %8.3f MB\n", kGwNames[k], n,
-                (double)(g_gw_bytes[k].load(std::memory_order_relaxed) - r.gw_bytes0[k]) * inv / kMB);
+                (double)(g_gw_bytes[k].load(std::memory_order_relaxed) - r.gw_bytes0[k]) * inv / kMiB);
         else
             std::fprintf(f, "  %-48s %8.1f\n", kGwNames[k], n);
     }
     std::fprintf(f,
         "  Game textures read to recognise them: %llu (%.1f MB), of them %llu read again (%llu unchanged)\n\n",
         (unsigned long long)(g_tex_stats.hash_all.load() - r.th_all0),
-        (double)(g_tex_stats.hash_bytes.load() - r.th_bytes0) / kMB,
+        (double)(g_tex_stats.hash_bytes.load() - r.th_bytes0) / kMiB,
         (unsigned long long)(g_tex_stats.hash_rehash.load() - r.th_rehash0),
         (unsigned long long)(g_tex_stats.hash_same.load() - r.th_same0));
 
@@ -541,18 +568,20 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
     for (int k = 0; k < GT_COUNT; ++k)
         std::fprintf(f, "  %-46s %9.3f %11.1f\n", kGtNames[k], s.gpu_step_ms[k], s.gpu_step_n[k]);
 
-    std::fprintf(f, "\nBusiest threads, ms a frame, each with its largest steps\n");
+    std::fprintf(f, "\nBusiest threads, ms a frame (whole calls into the addon, then its timed steps), each with its "
+                    "largest steps\n");
     int order[kProfThreads];
     int n = 0;
     for (int t = 0; t < r.span.n_threads; ++t)
-        if (r.span.threads[t].self_ms > 0.001) order[n++] = t;
-    std::sort(order, order + n, [&](int a, int b) { return r.span.threads[a].self_ms > r.span.threads[b].self_ms; });
+        if (r.span.threads[t].self_ms > 0.001 || r.span.threads[t].hook_ms > 0.001) order[n++] = t;
+    std::sort(order, order + n,
+        [&](int a, int b) { return ThreadNet(r.span.threads[a]) > ThreadNet(r.span.threads[b]); });
     for (int k = 0; k < n && k < 6; ++k) {
         const PerfThread& th = r.span.threads[order[k]];
         if (th.tid == 0xFFFFFFFFu)
-            std::fprintf(f, "  other threads  %6.3f:", ThreadNet(th));
+            std::fprintf(f, "  other threads  %6.3f %6.3f:", HooksNet(th), StepsNet(th));
         else
-            std::fprintf(f, "  thread %-7u %6.3f:", th.tid, ThreadNet(th));
+            std::fprintf(f, "  thread %-7u %6.3f %6.3f:", th.tid, HooksNet(th), StepsNet(th));
         int top[PROF_COUNT];
         for (int i = 0; i < PROF_COUNT; ++i) top[i] = i;
         std::sort(top, top + PROF_COUNT, [&](int a, int b) { return th.step_ms[a] > th.step_ms[b]; });
@@ -562,4 +591,5 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
     }
     std::fprintf(f, "\n");
     PortApi::CommandCostReport(f, s.frames);
+    PortApi::ListRunsReport(f, s.frames);
 }

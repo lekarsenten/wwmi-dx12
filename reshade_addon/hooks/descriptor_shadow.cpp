@@ -79,7 +79,7 @@ void DescriptorShadow::ViewCreated(device* device, resource res, resource_view v
         TrackView(device, view);
     else
         views_.forget(view.handle);
-    RecordViewInTrackedHeap(res, view);
+    if (!g_addon.disabled) RecordViewInTrackedHeap(res, view);
 }
 
 static void TexNoSwapNote(uint64_t heap, uint32_t off, ID3D12Resource* res, const char* how)
@@ -240,6 +240,16 @@ bool DescriptorShadow::FindIn(FlatHeapMap::Entry* e, uint32_t offset, ResInfo& o
     return heaps_.find_in(views_, e, offset, out);
 }
 
+ID3D12Resource* DescriptorShadow::ResIn(FlatHeapMap::Entry* e, uint32_t offset)
+{
+    return heaps_.res_in(views_, e, offset);
+}
+
+bool DescriptorShadow::StampIn(const HeapKey& key, ID3D12Resource** swapped, uint32_t* wrote_frame, uint8_t* wrote_src)
+{
+    return heaps_.stamp_in(heaps_.entry_of(key.heap), key.offset, swapped, wrote_frame, wrote_src);
+}
+
 bool DescriptorShadow::FindView(uint64_t view, ResInfo& out)
 {
     return views_.find(view, out);
@@ -345,7 +355,6 @@ bool on_copy_descriptor_tables(device* device, uint32_t count, const descriptor_
 {
     PROF(PROF_DescCopy);
     if (g_addon.disabled) return false;
-    ModSetScope set_scope(nullptr);
     g_descriptors.DescriptorsCopied(device, count, copies);
     return false;
 }

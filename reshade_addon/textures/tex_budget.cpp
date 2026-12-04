@@ -6,12 +6,16 @@
 #include "../instrumentation/diag_gate.h"
 #include "../addon/settings.h"
 #include "tex_toggles.h"
+#include "../core/utils.h"
+#include "../core/d3d12_size.h"
 #include "../core/dxgi_bc.h"
 #include "../core/log.h"
 #include "mod_texture_store.h"
 #include <d3d11.h>
 #include <algorithm>
+#include <cstdio>
 #include <cwctype>
+#include <map>
 #include <vector>
 #include "../addon/addon.h"
 #include "../mods/mod_registry.h"
@@ -51,6 +55,92 @@ std::unordered_map<std::wstring, std::wstring> ModsOfNamespaces()
     return mods;
 }
 } // namespace
+
+#ifdef WWMI_DEBUG
+std::string TexMemListing(const std::string& filter)
+{
+    const std::wstring want = Lower(Wide(filter));
+    ID3D12Device* const dev = g_addon.d3d12_device;
+    if (!dev) return "ERR no device";
+    std::vector<PortApi::LoadedTexture> all;
+    PortApi::LoadedTexturesAll(all);
+    const std::unordered_map<std::wstring, std::wstring> mods_of_ns = ModsOfNamespaces();
+    const uint64_t now = GetTickCount64();
+    constexpr uint64_t kIdleMs = 60000;
+
+    struct Row {
+        std::wstring name;
+        D3D12_RESOURCE_DESC rd{};
+        uint64_t bytes = 0;
+        uint64_t last = 0;
+    };
+    struct PerMod {
+        unsigned textures = 0;
+        uint64_t bytes = 0;
+        unsigned idle = 0;
+        uint64_t idle_bytes = 0;
+        unsigned never = 0;
+        uint64_t never_bytes = 0;
+        std::vector<Row> rows;
+    };
+    std::map<std::wstring, PerMod> by_mod;
+    uint64_t total = 0;
+    for (PortApi::LoadedTexture& t : all) {
+        const std::wstring ns = PortApi::NamespaceOfResource(t.load.fq_name);
+        const auto it = mods_of_ns.find(Lower(ns));
+        const std::wstring& mod = it != mods_of_ns.end() ? it->second : ns;
+        Row r;
+        r.name = t.load.fq_name;
+        r.rd = t.dx12->GetDesc();
+        r.bytes = D3D12AllocationBytes(dev, r.rd);
+        r.last = g_mod_textures.LastUse(g_mod_textures.IndexOf(t.dx12));
+        if (t.res) t.res->Release();
+        PerMod& m = by_mod[mod];
+        ++m.textures;
+        m.bytes += r.bytes;
+        total += r.bytes;
+        if (!r.last) {
+            ++m.never;
+            m.never_bytes += r.bytes;
+        } else if (r.last + kIdleMs <= now) {
+            ++m.idle;
+            m.idle_bytes += r.bytes;
+        }
+        if (!want.empty() && Lower(mod).find(want) != std::wstring::npos) m.rows.push_back(std::move(r));
+    }
+
+    std::vector<std::pair<const std::wstring*, PerMod*>> order;
+    for (auto& [mod, m] : by_mod) order.push_back({ &mod, &m });
+    std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.second->bytes > b.second->bytes; });
+    char buf[512];
+    std::string out;
+    std::snprintf(buf, sizeof(buf), "%zu mod textures in %zu mods, %.1f MiB allocated\n", all.size(), by_mod.size(),
+        total / kMiB);
+    out += buf;
+    out += "     MiB  textures | unseen > 60 s: n, MiB | never drawn: n, MiB | mod\n";
+    for (const auto& [mod, m] : order) {
+        std::snprintf(buf, sizeof(buf), "%8.1f  %8u | %5u %8.1f | %5u %8.1f | ", m->bytes / kMiB, m->textures, m->idle,
+            m->idle_bytes / kMiB, m->never, m->never_bytes / kMiB);
+        out += buf + Utf8(*mod) + "\n";
+    }
+    for (const auto& [mod, m] : order) {
+        if (m->rows.empty()) continue;
+        std::sort(m->rows.begin(), m->rows.end(), [](const Row& a, const Row& b) { return a.bytes > b.bytes; });
+        out += "\n" + Utf8(*mod) + ":\n     MiB  size        mips  format  last use      texture\n";
+        for (const Row& r : m->rows) {
+            char used[32];
+            if (r.last)
+                std::snprintf(used, sizeof(used), "%7.0f s ago", (now - r.last) / 1000.0);
+            else
+                std::snprintf(used, sizeof(used), "        never");
+            std::snprintf(buf, sizeof(buf), "%8.1f  %5llux%-5u %4u  %6u  %s  ", r.bytes / kMiB,
+                (unsigned long long)r.rd.Width, r.rd.Height, (unsigned)r.rd.MipLevels, (unsigned)r.rd.Format, used);
+            out += buf + Utf8(r.name) + "\n";
+        }
+    }
+    return out;
+}
+#endif
 
 bool TexBudget::Owns(const std::wstring& fq_name) const
 {
@@ -285,7 +375,7 @@ void TexBudget::Fit()
         ++mods_changed;
         logger::write("TEXFIT %ls: %.0f -> %.0f MB of textures (budget %s): %u lowered from their mips, %u re-encoded, "
                       "%u raised, %u let go%s",
-            mods[m].c_str(), (double)before[m] / 1048576.0, (double)after / 1048576.0, TexBudgetName(step), from_mips,
+            mods[m].c_str(), (double)before[m] / kMiB, (double)after / kMiB, TexBudgetName(step), from_mips,
             encoded, raised, evicted, over[m] ? " -- still over: nothing left to lower" : "");
     }
     for (Tex& x : texs)

@@ -20,7 +20,10 @@
 #include "prof_core.h" // PROF(PL_*): the engine-lock WAITs measured apart from the work, the lookups
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <typeinfo>
@@ -52,192 +55,60 @@ DrawCallInfo ToCallInfo(const DrawInfo* d)
     return ci;
 }
 
-bool ReplayExpr(const CommandListEvaluatable* e, std::vector<const float*>& vars, std::vector<CustomResource*>& ress)
-{
-    if (const CommandListOperand* o = dynamic_cast<const CommandListOperand*>(e)) {
-        if (o->type == ParamOverrideType::VALUE) return true;
-        if (o->type == ParamOverrideType::VARIABLE) {
-            if (!o->var_ftarget) return false;
-            vars.push_back(o->var_ftarget);
-            return true;
-        }
-        if (o->type != ParamOverrideType::TEXTURE) return false;
-        const ResourceCopyTarget& t = o->texture_filter_target;
-        if (t.type != ResourceCopyTargetType::CUSTOM_RESOURCE || t.custom_resource_pool ||
-            t.pool_dynamic_index_expression || t.evaluation_mode != ResourceCopyTargetEvaluationMode::RESOURCE)
-            return false;
-        CustomResource* cr = const_cast<ResourceCopyTarget&>(t).GetCustomResource(nullptr);
-        if (!cr) return false;
-        ress.push_back(cr);
-        return true;
-    }
-    if (const CommandListOperator* op = dynamic_cast<const CommandListOperator*>(e))
-        return (!op->lhs || ReplayExpr(op->lhs.get(), vars, ress)) &&
-            (!op->rhs || ReplayExpr(op->rhs.get(), vars, ress));
-    return false;
-}
-
-bool ReplayList(CommandList* cl, bool post, std::vector<const float*>& vars, std::vector<CustomResource*>& ress)
-{
-    if (!cl || cl->ResolveCommandList() != cl) return false;
-    for (const auto& cmd : cl->commands) {
-        CommandListCommand* c = MigotoPort::g_command_observer.Unwrap(cmd.get());
-        if (c == cmd.get()) return false;
-        auto* ic = dynamic_cast<IfCommand*>(c);
-        if (!ic) continue;
-        if (!ic->expression.evaluatable || !ReplayExpr(ic->expression.evaluatable.get(), vars, ress)) return false;
-        CommandList* t = post ? ic->true_commands_post.get() : ic->true_commands_pre.get();
-        CommandList* f = post ? ic->false_commands_post.get() : ic->false_commands_pre.get();
-        if (!ReplayList(t, post, vars, ress) || !ReplayList(f, post, vars, ress)) return false;
-    }
-    return true;
-}
-
-struct ResSnap {
-    ID3D11Resource* res;
-    bool is_null;
+struct ListRuns {
+    std::wstring name;
+    bool post = false;
+    unsigned runs = 0;
+    uint64_t ns = 0;
 };
+std::mutex g_list_runs_mtx;
+std::unordered_map<uintptr_t, ListRuns> g_list_runs;
+std::atomic<bool> g_list_runs_on{ false };
 
-struct Trace {
-    bool ok = false;
-    std::vector<CustomResource*> ress;
-    std::vector<ResSnap> snap;
-    std::vector<CommandListCommand*> leaves;
-    unsigned gen = 0;
-};
-
-Trace* TraceOf(CommandList* list, bool post)
-{
-    if (G->analyse_frame || MigotoPort::g_command_observer.Active() || Profiling::mode != Profiling::Mode::NONE)
-        return nullptr;
-    if (!list || list->ResolveCommandList() != list) return nullptr;
-    static std::unordered_map<uintptr_t, Trace> s_traces;
-    static unsigned s_gen = ~0u;
-    const unsigned gen = LoadGeneration();
-    if (gen != s_gen) {
-        s_traces.clear();
-        s_gen = gen;
-    }
-    const uintptr_t key = (uintptr_t)list | (post ? 1 : 0);
-    auto it = s_traces.find(key);
-    if (it == s_traces.end()) {
-        Trace t;
-        std::vector<const float*> vars;
-        t.ok = ReplayList(list, post, vars, t.ress);
-        if (!t.ok)
-            t.ress.clear();
-        else
-            for (const float* v : vars) MigotoPort::g_selection_watch.WatchVar(v);
-        it = s_traces.emplace(key, std::move(t)).first;
-    }
-    return it->second.ok ? &it->second : nullptr;
-}
-
-void TakeSnap(const Trace& t, std::vector<ResSnap>& out)
-{
-    out.resize(t.ress.size());
-    for (size_t i = 0; i < t.ress.size(); ++i) out[i] = ResSnap{ t.ress[i]->resource, t.ress[i]->is_null };
-}
-
-bool SnapHolds(const Trace& t, const std::vector<ResSnap>& snap)
-{
-    if (snap.size() != t.ress.size()) return false;
-    for (size_t i = 0; i < t.ress.size(); ++i)
-        if (t.ress[i]->resource != snap[i].res || t.ress[i]->is_null != snap[i].is_null) return false;
-    return true;
-}
-
-void ReplayLeaves(Trace& t, DrawCallInfo* ci, bool post)
-{
-    CommandListState state;
-    state.mHackerDevice = &g_dev;
-    state.mHackerContext = &g_ctx;
-    state.mOrigDevice1 = g_dev.GetPassThroughOrigDevice1();
-    state.mOrigContext1 = g_ctx.GetPassThroughOrigContext1();
-    state.call_info = ci;
-    state.resource = ci ? (ID3D11Resource**)ci->indirect_buffer : nullptr;
-    state.view = nullptr;
-    state.post = post;
-
-    if (!t.leaves.empty()) {
-        state.recursion++;
-        for (size_t i = 0; i < t.leaves.size() && !state.aborted; ++i) t.leaves[i]->run(&state);
-        state.recursion--;
-    }
-
-    if (state.update_params && g_dev.mIniTexture) {
-        D3D11_MAPPED_SUBRESOURCE mapped;
-        HRESULT hr = state.mOrigContext1->Map(g_dev.mIniTexture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
-        if (FAILED(hr)) {
-            LogInfo("CommandListFlushState: Map failed\n");
-            return;
+class ListRunTimer {
+public:
+    ListRunTimer(CommandList* list, bool post)
+        : list_(list)
+        , post_(post)
+        , t0_(g_list_runs_on.load(std::memory_order_relaxed) && list ? prof_qpc_now() : -1)
+    {}
+    ~ListRunTimer()
+    {
+        if (t0_ < 0) return;
+        const uint64_t ns = (uint64_t)((prof_qpc_now() - t0_) * 1000000000.0 / (double)prof_qpc_freq());
+        std::lock_guard<std::mutex> l(g_list_runs_mtx);
+        ListRuns& r = g_list_runs[(uintptr_t)list_ | (post_ ? 1 : 0)];
+        if (r.name.empty()) {
+            r.name = list_->ini_section.empty() ? L"(unnamed)" : list_->ini_section;
+            r.post = post_;
         }
-        memcpy(mapped.pData, G->iniParams.data(), sizeof(DirectX::XMFLOAT4) * G->iniParams.size());
-        state.mOrigContext1->Unmap(g_dev.mIniTexture, 0);
-        state.update_params = false;
-        Profiling::iniparams_updates++;
+        ++r.runs;
+        r.ns += ns;
     }
-}
 
-enum ReplayCount { RC_TopReplayed, RC_TopRecorded, RC_TopPlain, RC_SubReplayed, RC_SubRecorded, RC_SubPlain, RC_COUNT };
-unsigned g_replay_n[RC_COUNT] = {};
+private:
+    CommandList* list_;
+    bool post_;
+    int64_t t0_;
+};
 
 void RunList(CommandList* list, DrawCallInfo* ci, bool post)
 {
-    Trace* t = TraceOf(list, post);
-    if (!t) {
-        ++g_replay_n[RC_TopPlain];
-        RunCommandList(&g_dev, &g_ctx, list, ci, post);
-        return;
-    }
-    const unsigned gen = MigotoPort::g_selection_watch.InputsGen();
-    if (t->gen == gen && SnapHolds(*t, t->snap)) {
-        ++g_replay_n[RC_TopReplayed];
-        ReplayLeaves(*t, ci, post);
-        return;
-    }
-    ++g_replay_n[RC_TopRecorded];
-    t->gen = 0;
-    t->leaves.clear();
-    TakeSnap(*t, t->snap);
-    std::vector<CommandListCommand*>* const outer = MigotoPort::g_command_observer.SetTrace(&t->leaves);
+    ListRunTimer timer(list, post);
     RunCommandList(&g_dev, &g_ctx, list, ci, post);
-    MigotoPort::g_command_observer.SetTrace(outer);
-    if (MigotoPort::g_selection_watch.InputsGen() != gen || !SnapHolds(*t, t->snap)) return;
-    t->gen = gen;
 }
 
 bool RunExplicitHook(CommandListCommand* inner, CommandListState* state)
 {
+    if (!g_list_runs_on.load(std::memory_order_relaxed)) return false;
     auto* rc = static_cast<RunExplicitCommandList*>(inner);
     if (MigotoPort::g_present_redraw || !rc->command_list_section || rc->run_pre_and_post_together ||
         state->recursion > MAX_COMMAND_LIST_RECURSION)
         return false;
     CommandList* list =
         state->post ? &rc->command_list_section->post_command_list : &rc->command_list_section->command_list;
-    Trace* t = TraceOf(list, state->post);
-    if (!t) {
-        ++g_replay_n[RC_SubPlain];
-        return false;
-    }
-    const unsigned gen = MigotoPort::g_selection_watch.InputsGen();
-    if (t->gen == gen && SnapHolds(*t, t->snap)) {
-        ++g_replay_n[RC_SubReplayed];
-        if (!t->leaves.empty()) {
-            state->recursion++;
-            for (size_t i = 0; i < t->leaves.size() && !state->aborted; ++i) t->leaves[i]->run(state);
-            state->recursion--;
-        }
-        return true;
-    }
-    ++g_replay_n[RC_SubRecorded];
-    t->gen = 0;
-    t->leaves.clear();
-    TakeSnap(*t, t->snap);
-    std::vector<CommandListCommand*>* const outer = MigotoPort::g_command_observer.SetTrace(&t->leaves);
+    ListRunTimer timer(list, state->post);
     inner->run(state);
-    MigotoPort::g_command_observer.SetTrace(outer);
-    if (MigotoPort::g_selection_watch.InputsGen() == gen && SnapHolds(*t, t->snap)) t->gen = gen;
     return true;
 }
 
@@ -1110,15 +981,36 @@ void TextureOverrideReadVars(TextureOverride* to, std::vector<const float*>& var
     ListReadVars(&to->post_command_list, vars, seen);
 }
 
-void ReplayCounts(unsigned* top_replayed, unsigned* top_recorded, unsigned* top_plain, unsigned* sub_replayed,
-    unsigned* sub_recorded, unsigned* sub_plain)
+void ListRunsMark()
 {
-    *top_replayed = g_replay_n[RC_TopReplayed];
-    *top_recorded = g_replay_n[RC_TopRecorded];
-    *top_plain = g_replay_n[RC_TopPlain];
-    *sub_replayed = g_replay_n[RC_SubReplayed];
-    *sub_recorded = g_replay_n[RC_SubRecorded];
-    *sub_plain = g_replay_n[RC_SubPlain];
+    std::lock_guard<std::mutex> l(g_list_runs_mtx);
+    g_list_runs.clear();
+    g_list_runs_on.store(true, std::memory_order_relaxed);
+}
+
+void ListRunsStop()
+{
+    g_list_runs_on.store(false, std::memory_order_relaxed);
+}
+
+void ListRunsReport(FILE* f, int frames)
+{
+    if (frames <= 0) return;
+    std::vector<ListRuns> rows;
+    {
+        std::lock_guard<std::mutex> l(g_list_runs_mtx);
+        rows.reserve(g_list_runs.size());
+        for (const auto& kv : g_list_runs) rows.push_back(kv.second);
+    }
+    std::sort(rows.begin(), rows.end(), [](const ListRuns& a, const ListRuns& b) { return a.ns > b.ns; });
+    const double per = 1.0 / (double)frames;
+    std::fprintf(f, "\nMOD SCRIPTS BY SECTION / frame -- time inside each, with what it calls\n");
+    std::fprintf(f, "  %8s %8s  %s\n", "ms", "runs", "section");
+    for (size_t i = 0; i < rows.size() && i < 25; ++i) {
+        const ListRuns& r = rows[i];
+        std::fprintf(f, "  %8.3f %8.1f  %ls%s\n", (double)r.ns / 1e6 * per, r.runs * per, r.name.c_str(),
+            r.post ? " (post)" : "");
+    }
 }
 
 ID3D12Resource* SelectTextureOverride(uint32_t texture_hash, bool* cacheable)
@@ -1191,6 +1083,7 @@ ID3D12Resource* SelectTextureOverrideNs(uint32_t texture_hash, const wchar_t* ns
     if (matches.empty()) return nullptr;
 
     bool own = false;
+    bool own_ran = false;
     ID3D11Resource* picked = nullptr;
     CustomResource* loading = nullptr;
     const size_t nlen = wcslen(ns);
@@ -1198,12 +1091,30 @@ ID3D12Resource* SelectTextureOverrideNs(uint32_t texture_hash, const wchar_t* ns
         if (!SectionInNs(to->ini_section, ns, nlen)) continue;
         own = true;
         if (!SelectsResource(to) || ModSwitchedOff(to)) continue;
+        own_ran = true;
         if (!RunSelection(to, picked, loading) && cacheable) *cacheable = false;
     }
     if (!own) return SelectTextureOverride(texture_hash, cacheable);
-    if (!picked) {
-        if (loading) t_sel_loading = SelLoading{ loading, LoadGeneration() };
+    if (!picked && loading) {
+        t_sel_loading = SelLoading{ loading, LoadGeneration() };
         return nullptr;
+    }
+    if (!picked && !own_ran) return nullptr;
+    if (!picked) {
+        const bool own_cacheable = !cacheable || *cacheable;
+        ID3D12Resource* const others = SelectTextureOverride(texture_hash, cacheable);
+        if (cacheable && !own_cacheable) *cacheable = false;
+#ifdef WWMI_DEBUG
+        static std::unordered_map<uint64_t, bool> s_logged;
+        const uint64_t log_key = ((uint64_t)std::hash<std::wstring>{}(ns) << 32) ^ texture_hash;
+        auto logged = s_logged.find(log_key);
+        if (logged == s_logged.end() || logged->second != (others != nullptr)) {
+            s_logged[log_key] = others != nullptr;
+            logger::write("TEXSEL-OTHERS hash=%08x ns='%ls': its own section(s) select nothing; %s", texture_hash, ns,
+                others ? "another mod's section gives the texture, as on DX11" : "no other section gives one");
+        }
+#endif
+        return others;
     }
     MigotoPort::WrapResource* wr = MigotoPort::AsWrapResource(picked);
     return wr ? wr->dx12 : nullptr;

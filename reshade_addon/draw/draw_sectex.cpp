@@ -2,6 +2,8 @@
 #include "../addon_common.h"
 #include "draw_sectex.h"
 #include "draw_toggles.h"
+#include "../core/utils.h"
+#include "../core/d3d12_size.h"
 #include "../mods/character_recognition.h"
 #include "../mods/ib_hash.h"
 #include "../mods/mod_registry.h"
@@ -115,17 +117,98 @@ void SectionTexturePublisher::CarryMemo::Remember(const CarryKey& k, ID3D12Resou
     e.hash = hash;
     e.fmt = fmt;
     e.frame = g_frame_id;
+    e.used_ms = GetTickCount64();
 }
 
 bool SectionTexturePublisher::CarryMemo::Recall(const CarryKey& k, CarriedTexture& out)
 {
     std::lock_guard l(mutex_);
-    const std::map<CarryKey, CarriedTexture>& map = CurrentSet().State<PerSet>().map;
+    std::map<CarryKey, CarriedTexture>& map = CurrentSet().State<PerSet>().map;
     auto it = map.find(k);
     if (it == map.end()) return false;
+    it->second.used_ms = GetTickCount64();
     out = it->second;
     out.res->AddRef();
     return true;
+}
+
+SectionTexturePublisher::Held SectionTexturePublisher::CarryMemo::Count()
+{
+    std::lock_guard l(mutex_);
+    std::unordered_map<ID3D12Resource*, ULONG> refs;
+    for (const auto& kv : CurrentSet().State<PerSet>().map) ++refs[kv.second.res];
+    Held h;
+    for (const auto& [res, ours] : refs) {
+        const uint64_t bytes = D3D12AllocationBytes(res);
+        res->AddRef();
+        const ULONG total = res->Release();
+        ++h.textures;
+        h.bytes += bytes;
+        if (total <= ours) {
+            ++h.alone;
+            h.alone_bytes += bytes;
+        }
+    }
+    return h;
+}
+
+SectionTexturePublisher::Held SectionTexturePublisher::CarryHeld()
+{
+    return carry_memo_.Count();
+}
+
+SectionTexturePublisher::Swept SectionTexturePublisher::CarryMemo::Sweep(uint64_t now_ms)
+{
+    std::lock_guard l(mutex_);
+    std::map<CarryKey, CarriedTexture>& map = CurrentSet().State<PerSet>().map;
+    std::unordered_map<ID3D12Resource*, ULONG> ours;
+    for (const auto& kv : map) ++ours[kv.second.res];
+    std::unordered_map<ID3D12Resource*, bool> released;
+    for (const auto& [res, n] : ours) {
+        res->AddRef();
+        released[res] = res->Release() <= n;
+    }
+    Swept s;
+    for (auto it = map.begin(); it != map.end();) {
+        ID3D12Resource* const res = it->second.res;
+        const uint64_t used_ms = it->second.used_ms;
+        const uint64_t idle = now_ms > used_ms ? now_ms - used_ms : 0;
+        if (!released[res] || idle < kCarryIdleMs) {
+            ++it;
+            continue;
+        }
+        ULONG& left = ours[res];
+        if (left == 1) {
+            s.bytes += D3D12AllocationBytes(res);
+            ++s.textures;
+        }
+        --left;
+        res->Release();
+        it = map.erase(it);
+    }
+    return s;
+}
+
+SectionTexturePublisher::SweptTotal SectionTexturePublisher::CarrySweptTotal() const
+{
+    return { carry_total_textures_.load(std::memory_order_relaxed), carry_total_bytes_.load(std::memory_order_relaxed) };
+}
+
+void SectionTexturePublisher::SweepCarry()
+{
+    const uint64_t now = GetTickCount64();
+    if (now - carry_sweep_ms_ < kCarrySweepMs) return;
+    carry_sweep_ms_ = now;
+    const Swept s = carry_memo_.Sweep(now);
+    carry_total_textures_.fetch_add(s.textures, std::memory_order_relaxed);
+    carry_total_bytes_.fetch_add(s.bytes, std::memory_order_relaxed);
+    carry_swept_.textures += s.textures;
+    carry_swept_.bytes += s.bytes;
+    if (!carry_swept_.textures || now - carry_log_ms_ < kCarryLogMs) return;
+    carry_log_ms_ = now;
+    logger::write("SECTEX-CARRY-SWEEP: let go of %u game textures (%.1f MiB) the game had released",
+        carry_swept_.textures, carry_swept_.bytes / kMiB);
+    carry_swept_ = {};
 }
 
 uint16_t SectionTexturePublisher::PublishCarried(
@@ -190,9 +273,11 @@ uint16_t SectionTexturePublisher::Publish(command_list* cmd_list, int dm, int co
             const TableStart& ts = t.ts;
             const ResInfo& ri = t.ri;
             const uint32_t resident = g_tex_identity.HashOf(reinterpret_cast<uint64_t>(ri.res));
-            if (read && resident)
-                g_tex_look.AtPlace(pass, r, resident,
+            if (read && resident) {
+                const uint32_t to = g_tex_look.AtPlace(pass, r, resident,
                     PortApi::TextureHashHasSections(resident) ? resident : g_tex_lod.Known(resident));
+                if (to != 0) g_tex_look.LinkAtPlace(resident, to, (uint32_t)ri.res->GetDesc().Format);
+            }
             const uint32_t hash =
                 !resident || PortApi::TextureHashHasSections(resident) ? resident : g_tex_select.LodTargetOf(resident);
             const bool known = hash && PortApi::TextureHashHasSections(hash);
@@ -366,37 +451,66 @@ std::string TexDrawWatch::Command(const std::vector<std::string>& args)
 }
 #endif
 
-void SectionTexturePublisher::NoteMeshPlaces(const DrawArgs& da)
+namespace {
+
+struct PlacelessDraw {
+    uint64_t ib_va = 0;
+    uint64_t vb_va = 0;
+    uint64_t pso = 0;
+    uint32_t first_index = 0;
+    uint32_t index_count = 0;
+    uint32_t frame = 0;
+
+    bool Same(const PlacelessDraw& o) const
+    {
+        return ib_va == o.ib_va && vb_va == o.vb_va && pso == o.pso && first_index == o.first_index &&
+               index_count == o.index_count;
+    }
+};
+
+constexpr uint32_t kPlacelessFrames = 32;
+
+PlacelessDraw& PlacelessSlot(const PlacelessDraw& d)
+{
+    thread_local PlacelessDraw t_placeless[256];
+    uint64_t h = d.ib_va ^ (d.vb_va * 0x9e3779b97f4a7c15ull) ^ (d.pso >> 4) ^ d.first_index ^
+                 ((uint64_t)d.index_count << 32);
+    h ^= h >> 29;
+    return t_placeless[h & 255];
+}
+
+} // namespace
+
+void SectionTexturePublisher::NoteMeshPlaces(const DrawArgs& da, DrawMesh& mesh)
 {
     const bool crawl = g_tex_crawl.On();
     if (!crawl && !g_tex_look.HasMeshPlaces()) return;
     command_list* const cmd_list = da.cmd_list;
-    ID3D12Resource* ibr = nullptr;
-    ID3D12Resource* vbr = nullptr;
-    uint64_t ibva = 0;
-    uint64_t vbva = 0;
-    uint32_t idxb = 2;
-    uint32_t vstride = 0;
+    PlacelessDraw draw;
     {
         const auto& st = g_command_lists.Gfx(cmd_list);
         if (!g_recognition.InSkinBand(st.vb[0].va) && !st.vb[6].res) return;
-        ibr = st.ib.res;
-        ibva = st.ib.va;
-        if (st.ib.index_bytes) idxb = st.ib.index_bytes;
-        vbr = st.vb[0].res;
-        vbva = st.vb[0].va;
-        vstride = st.vb[0].stride;
+        draw.pso = st.gfx_pso;
     }
-    if (!ibr || !vbr || !vstride) return;
-    const uint32_t ib_hash = IbHash::Lookup(ibr, (uint32_t)(ibva - ibr->GetGPUVirtualAddress()),
-        (da.first_index + da.index_count) * idxb, idxb, vbr, (uint32_t)(vbva - vbr->GetGPUVirtualAddress()), vstride,
-        /*grow*/ true);
+    const DrawMesh& bound = mesh.Bound(cmd_list);
+    if (!bound.Complete()) return;
+    draw.ib_va = bound.ib_va;
+    draw.vb_va = bound.vb_va;
+    draw.first_index = da.first_index;
+    draw.index_count = da.index_count;
+    PlacelessDraw& memo = PlacelessSlot(draw);
+    if (!crawl && memo.Same(draw) && g_frame_id - memo.frame < kPlacelessFrames) return;
+    const uint32_t ib_hash = mesh.DrawnHash(da);
     if (!ib_hash) return;
     uint64_t ps_hash = 0;
     cmd_list->get_private_data(s_iid_ps_hash, &ps_hash);
     const uint64_t pass = TexLookMeshPassOf(ib_hash, da.first_index, da.index_count, ps_hash);
     const uint32_t mask = crawl ? ~0u : g_tex_look.MeshMask(pass, kSectionTexRegs);
-    if (!mask) return;
+    if (!mask) {
+        draw.frame = g_frame_id;
+        memo = draw;
+        return;
+    }
     const DxilSrvRegs ps_regs = g_pipelines.SrvRegs(g_command_lists.Gfx(cmd_list).gfx_pso, 'p');
     ForEachPsTexture(
         cmd_list, false, ps_regs, [&](unsigned r) { return ((mask >> r) & 1u) != 0; },
@@ -404,10 +518,12 @@ void SectionTexturePublisher::NoteMeshPlaces(const DrawArgs& da)
             const uint32_t resident = g_tex_identity.HashOf(reinterpret_cast<uint64_t>(t.ri.res));
             if (!resident) return;
             const uint64_t place = TexLookSlotOf(pass, t.reg);
-            if (crawl)
+            if (crawl) {
                 g_tex_crawl.Note(place, resident);
-            else
-                g_tex_look.AtMeshPlace(
-                    place, resident, PortApi::TextureHashHasSections(resident) ? resident : g_tex_lod.Known(resident));
+                return;
+            }
+            const uint32_t to = g_tex_look.AtMeshPlace(
+                place, resident, PortApi::TextureHashHasSections(resident) ? resident : g_tex_lod.Known(resident));
+            if (to != 0) g_tex_look.LinkAtPlace(resident, to, (uint32_t)t.ri.res->GetDesc().Format);
         });
 }

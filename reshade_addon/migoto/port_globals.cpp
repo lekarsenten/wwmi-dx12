@@ -222,7 +222,7 @@ bool ShaderRegexPattern::compile(std::string*)
 {
     LogOverlay(LOG_NOTICE, "[ShaderRegex] patterns are not applied on DX12: shader assembly cannot be rewritten "
                            "because DXIL is signed bitcode. The section's filter_index and command lists are kept "
-                           "for the shaders the add-on patches itself.\n");
+                           "for the shaders the addon patches itself.\n");
     return true;
 }
 

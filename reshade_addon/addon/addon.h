@@ -22,5 +22,9 @@ struct Addon {
     uint32_t reshade_api = 0; // the add-on API ReShade accepted: RESHADE_API_VERSION, or an older one as a fallback
     bool is_dx12 = false; // set once in on_init_device; every hook that assumes a D3D12 device gates on it
     bool capture_mode = false; // Numpad 0 (present_engine.cpp): the capture hotkeys are live only while set
+
+#ifdef WWMI_DEBUG
+    std::wstring LogsDir() const; // <data_dir>\logs, made when missing; empty while data_dir is
+#endif
 };
 extern Addon g_addon;

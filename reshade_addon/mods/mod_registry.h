@@ -16,9 +16,11 @@ struct GeoMod {
     std::wstring wcl_ns; // THE mod key: their engine's namespace, from PortApi::NamespaceForIni
     uint64_t ns_hash = 0;
     float* det_slot = nullptr;
+    float* enabled_slot = nullptr;
     uint32_t last_char_frame = 0; // g_frame_id of the last claimed draw of this unit's character; 0 = never
     float det_at_keys = 0.f; // $object_detected sampled at key-poll time, before [Present]'s post pass clears it
     bool geom_enabled = true; // $mod_enabled sampled after [Present]'s post pass; what GeomEnabled answers
+    bool reads_ps_cb = false; // a line of its inis reads ps-cbN (`= ref ps-cb4`): A4 pushes the decensored copy
     // this unit's share of the heartbeat's sect= / skip= / replaced=
     FrameCounter sect_runs;
     FrameCounter skip_orig;

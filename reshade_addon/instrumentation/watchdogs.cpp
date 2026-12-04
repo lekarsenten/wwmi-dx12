@@ -5,6 +5,7 @@
 #include "diag_arms.h"
 #include "../addon/debug_layer.h"
 #include "../core/frame_clock.h"
+#include "../core/utils.h"
 #include "../core/log.h"
 #include "../mods/ib_hash.h"
 #include "../migoto/dump_watchdog.h" // LogThreadStack -- the suspend-and-unwind stack of a thread
@@ -13,6 +14,20 @@
 using namespace reshade::api;
 
 Watchdogs g_watchdogs;
+
+namespace {
+
+void KeepLog()
+{
+    const std::wstring name = L"wwmi_dx12_gpu_crash_" + FileStamp() + L".log";
+    const DWORD err = logger::move_to((GameDir() + name).c_str());
+    if (err != ERROR_SUCCESS)
+        logger::report("*** renaming the log to %S failed (error %lu)", name.c_str(), (unsigned long)err);
+    else
+        logger::report("*** wwmi_dx12_addon.log renamed to %S at the removal", name.c_str());
+}
+
+} // namespace
 
 void Watchdogs::StallTick(bool focused)
 {
@@ -82,7 +97,12 @@ void Watchdogs::DumpDeviceRemoval(ID3D12Device* d3d, HRESULT rr)
         : (rr == DXGI_ERROR_DRIVER_INTERNAL_ERROR)    ? "DRIVER_INTERNAL_ERROR"
         : (rr == DXGI_ERROR_INVALID_CALL)             ? "INVALID_CALL (our command stream)"
                                                       : "unknown";
+    if (!logger::enabled(1)) logger::set_level(1);
+    KeepLog();
     logger::report("*** DEVICE REMOVED: hr=%08x %s  frame=%llu", (unsigned)rr, what, (unsigned long long)g_frame_id);
+    if (!dred_armed_)
+        logger::report("  DRED was off, so where the GPU stopped is not recorded: debug = 2 in wwmi_dx12.ini (overlay "
+                       "A2) records it from the next start");
     IbHash::LogInflight("device removed");
     g_debug_layer.Drain("at removal");
     ID3D12DeviceRemovedExtendedData* dred = nullptr;
@@ -194,6 +214,7 @@ void Watchdogs::StartRemoval(swapchain* sc)
                     fence = nullptr;
                 }
             }
+            removal_dev_.store(dev_for_watch, std::memory_order_release);
             std::thread([this, dev_for_watch, fence, ev] {
                 while (!removal_stop_.load(std::memory_order_acquire)) {
                     if (ev)
@@ -207,6 +228,7 @@ void Watchdogs::StartRemoval(swapchain* sc)
                         return;
                     }
                 }
+                removal_dev_.store(nullptr, std::memory_order_release);
                 if (fence) fence->Release();
                 if (ev) CloseHandle(ev);
                 dev_for_watch->Release();
@@ -215,6 +237,20 @@ void Watchdogs::StartRemoval(swapchain* sc)
         }
     }
 }
+
+#ifdef WWMI_DEBUG
+std::string Watchdogs::RemoveForTest()
+{
+    ID3D12Device* dev = removal_dev_.load(std::memory_order_acquire);
+    if (dev == nullptr) return "ERR no device watched";
+    ID3D12Device5* dev5 = nullptr;
+    if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&dev5))) || dev5 == nullptr) return "ERR no ID3D12Device5";
+    logger::write("PIPE: removedevice -- the device is removed on purpose, to see the removal report");
+    dev5->RemoveDevice();
+    dev5->Release();
+    return "device removed";
+}
+#endif
 
 void Watchdogs::Stop()
 {

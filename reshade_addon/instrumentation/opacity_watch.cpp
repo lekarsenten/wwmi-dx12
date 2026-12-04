@@ -3,6 +3,7 @@
 #include "../hooks/command_list_registry.h"
 #include "../mods/game_cb_reader.h"
 #include "../mods/layout_registry.h"
+#include "../core/fnv.h"
 #include "../core/log.h"
 #include <cmath>
 #include <cstdio>
@@ -57,7 +58,7 @@ void OpacityWatch::NoteDraw(reshade::api::command_list* cmd_list, uint64_t ps_ha
     }
     const uint64_t layout = g_command_lists.GfxLayout(cmd_list);
     std::string text;
-    unsigned long long h = 1469598103934665603ull;
+    unsigned long long h = kFnv64Basis;
     for (const RfxOpacitySite& s : sites) {
         float sv = NAN;
         float av = NAN;
@@ -71,7 +72,7 @@ void OpacityWatch::NoteDraw(reshade::api::command_list* cmd_list, uint64_t ps_ha
         for (const float f : { sv, av, bv }) {
             uint32_t u = 0;
             memcpy(&u, &f, sizeof u);
-            h = (h ^ u) * 1099511628211ull;
+            h = (h ^ u) * kFnv64Prime;
         }
     }
     {
@@ -112,7 +113,7 @@ void CbRowsWatch::NoteDraw(reshade::api::command_list* cmd_list)
         if (reg < std::size(m.b_ps)) rb = m.b_ps[reg];
     });
     std::string text;
-    unsigned long long h = 1469598103934665603ull;
+    unsigned long long h = kFnv64Basis;
     if (rb.param >= 64 || rb.is_table) {
         text = rb.param >= 64 ? "(no root)" : "(table)";
     } else {
@@ -128,7 +129,7 @@ void CbRowsWatch::NoteDraw(reshade::api::command_list* cmd_list)
                 for (const float f : v) {
                     uint32_t u = 0;
                     memcpy(&u, &f, sizeof u);
-                    h = (h ^ u) * 1099511628211ull;
+                    h = (h ^ u) * kFnv64Prime;
                 }
             }
             text += row;

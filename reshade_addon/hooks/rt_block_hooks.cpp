@@ -14,7 +14,7 @@ static void RtBlockWithoutModule()
     if (RtModulePresent() || g_addon.rt_blocked.load(std::memory_order_relaxed) || g_addon.rt_blocked.exchange(true))
         return;
     logger::report(
-        "RT BLOCK: the game is ray tracing and this build has no RT module -- the add-on is off until the game "
+        "RT BLOCK: the game is ray tracing and this build has no RT module -- the addon is off until the game "
         "restarts (frame %u). Turn ray tracing off in the game's graphics settings.",
         g_frame_id);
 }

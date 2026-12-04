@@ -131,6 +131,8 @@ void TexDefer::Run()
                     } else {
                         res->Release();
                     }
+                } else {
+                    PortApi::DeferredTextureFailed(job.tex.fq_name.c_str(), job.gen);
                 }
                 QueryPerformanceCounter(&c);
                 locked += c.QuadPart - b.QuadPart;

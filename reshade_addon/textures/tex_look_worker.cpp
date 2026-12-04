@@ -3,6 +3,7 @@
 #include "tex_identity.h"
 #include "tex_lod.h"
 #include "tex_crawl.h"
+#include "../addon/settings.h"
 #include "../hooks/stamp_ledger.h"
 #include "../mods/mod_set.h"
 #include "../instrumentation/profiler.h"
@@ -27,6 +28,7 @@ void TexLookWorker::Run()
             j = std::move(queue_.front());
             queue_.pop_front();
         }
+        FollowWorkerPriority();
         const bool known_before = g_tex_lod.Known(j.crc) || g_tex_lod.Lookup(j.crc);
         {
             PROF(PROF_CB_TexLod);

@@ -51,7 +51,6 @@ public:
     bool Active() const;
     bool Any() const;
 
-    std::vector<CommandListCommand*>* SetTrace(std::vector<CommandListCommand*>* trace);
     // `run = CommandList...`: the hook runs the target list itself and returns true, or returns false to leave it to theirs.
     void SetRunExplicitHook(bool (*fn)(CommandListCommand* inner, ::CommandListState* state));
     bool RunExplicit(CommandListCommand* inner, ::CommandListState* state);
@@ -71,6 +70,8 @@ public:
     // ... and the texture its last `this =` assigned while that texture was still loading, else null.
     void ClearThisLoading();
     CustomResource* ThisLoading() const;
+    // While set on this thread, a copy from a file into a mod resource loads the file on the spot.
+    void SetLoadCopiesNow(bool on);
 
     CmdCost* CostKind(CommandListCommand* c);
     void CostEnd(CmdCost& c, int64_t t0, uint64_t saved);

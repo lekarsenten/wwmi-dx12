@@ -20,6 +20,7 @@
 #include "diag_gate.h"
 #include "../addon/addon.h"
 #include "../build_stamp.h" // WWMI_VERSION / WWMI_BUILD_SHA -- which build's map the offsets need
+#include "../core/utils.h"
 #include "../core/log.h" // logger::utf8_locale -- the context is a wide section name
 
 #include <windows.h>
@@ -183,7 +184,7 @@ int Filter(void* exception_pointers, const char* where)
                 else
                     Write(f, "     [%02u] %p\n", (unsigned)i, (void*)a);
             }
-            Write(f, "  -> skipped this call; the add-on is off until the game restarts\n");
+            Write(f, "  -> skipped this call; the addon is off until the game restarts\n");
             fflush(f);
             fclose(f);
         }
@@ -243,14 +244,7 @@ void InitReporting()
     InitializeCriticalSection(&g_cs);
     g_cs_ready = true;
     ResolveSelf();
-    wchar_t exe[MAX_PATH] = {};
-    if (GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
-        wchar_t* slash = wcsrchr(exe, L'\\');
-        if (slash) {
-            *slash = 0;
-            _snwprintf_s(g_path, MAX_PATH, _TRUNCATE, L"%s\\wwmi_dx12_crash.log", exe);
-        }
-    }
+    if (!GameDir().empty()) _snwprintf_s(g_path, MAX_PATH, _TRUNCATE, L"%swwmi_dx12_crash.log", GameDir().c_str());
 }
 
 void Install()

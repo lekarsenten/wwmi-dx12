@@ -16,9 +16,17 @@
 #include "../textures/tex_select.h"
 #include "../textures/mod_texture_store.h"
 #include "../migoto/dx12_input_layout.h"
+#include "../migoto/dx12_pipeline.h" // kMaxCB, kMaxUAV: the D3D11 register files the dump fills
 #include "../migoto/frame_analysis_driver.h"
 #include "../migoto/port_api.h"
 #include "../hooks/command_list_registry.h"
+#include "../mods/character_recognition.h" // InSkinBand, IsCharMeshVb0 -- a dispatch on character data
+#include "DrawCallInfo.h"
+#include <algorithm>
+#include <bitset>
+#include <iterator>
+#include <type_traits>
+#include <vector>
 
 void PublishGameBoundStateForDump(command_list* cmd_list)
 {
@@ -47,7 +55,129 @@ void PublishGameBoundStateForDump(command_list* cmd_list)
     }
 }
 
-void PublishGameTexturesForDump(command_list* cmd_list)
+namespace {
+
+constexpr unsigned kVbs = (unsigned)std::extent_v<decltype(CmdState::vb)>; // every slot the bind hooks track
+
+struct DumpSlots {
+    char stage = 0;
+    std::bitset<128> tex;
+    std::bitset<128> buf;
+    std::bitset<16> cb;
+    std::bitset<16> uav;
+};
+thread_local DumpSlots t_dump_slots[3]; // vs, ps, cs: what this dump published, cleared by its End
+
+// The buffers this call's dump publishes, each once: a buffer bound at several registers (a 32 MB pool at eleven) is
+// copied back once, the other registers are named in the log.
+struct CallBuffer {
+    ID3D12Resource* res;
+    char stage;
+    char cls;
+    unsigned reg;
+};
+thread_local std::vector<CallBuffer> t_call_buffers;
+
+const CallBuffer* PublishedBefore(ID3D12Resource* res)
+{
+    for (const CallBuffer& c : t_call_buffers)
+        if (c.res == res) return &c;
+    return nullptr;
+}
+
+DumpSlots& SlotsOf(char stage)
+{
+    DumpSlots& s = t_dump_slots[stage == 'v' ? 0 : stage == 'p' ? 1 : 2];
+    s.stage = stage;
+    return s;
+}
+
+void ClearDumpSlots(DumpSlots& s)
+{
+    for (unsigned r = 0; r < 128; ++r) {
+        if (s.tex[r]) PortApi::UnpushGameTexture(s.stage, r);
+        if (s.buf[r]) PortApi::PushGameBufferSrv(s.stage, r, nullptr, 0, 0);
+    }
+    for (unsigned r = 0; r < 16; ++r) {
+        if (s.cb[r]) PortApi::PushGameConstantBufferRecord(s.stage, r, nullptr, 0, 0);
+        if (s.uav[r]) PortApi::PushGameComputeUav(r, nullptr, 0, 0);
+    }
+    s.tex.reset();
+    s.buf.reset();
+    s.cb.reset();
+    s.uav.reset();
+}
+
+// One register of a root signature map, as the frame dump needs it: the resource, the address the view starts at
+// (a table entry's view offset is not recorded: its buffer's start) and the bytes from there.
+struct MappedBind {
+    ID3D12Resource* res = nullptr;
+    uint64_t va = 0;
+    uint32_t size = 0;
+    bool texture = false;
+    bool root = false;
+};
+
+bool ResolveMapped(command_list* cmd_list, const RegBind& b, TargetClass kind, bool compute, MappedBind& out)
+{
+    out = MappedBind{};
+    if (b.param == 0xFF || b.param >= 64) return false;
+    device* dev = cmd_list->get_device();
+    if (!dev) return false;
+    const RootParam& rp = g_command_lists.Gfx(cmd_list).root[b.param];
+    if (!b.is_table) {
+        out.root = true;
+        if (kind == TargetClass::ConstantBuffer) {
+            const RootCbvBind& cb = g_command_lists.Cbv(cmd_list).binds[b.param];
+            out.res = cb.res;
+            out.va = cb.va;
+            out.size = cb.size;
+        } else {
+            out.res = rp.res;
+            out.va = rp.va;
+        }
+        uint64_t base = 0;
+        if (!out.res || !g_resources.VaOf(reinterpret_cast<uint64_t>(out.res), &base)) return false;
+        if (!out.va) out.va = base;
+        if (out.va < base) return false;
+        if (!out.size || out.size == 0xFFFFFFFFu) {
+            const uint64_t width = out.res->GetDesc().Width;
+            const uint64_t off = out.va - base;
+            out.size = width > off ? (uint32_t)std::min<uint64_t>(width - off, 0xFFFFFFFEull) : 0u;
+        }
+        return out.size != 0;
+    }
+    const TableStart ts = TableStartOf(dev, compute ? rp.compute_table() : rp.table);
+    if (!ts) return false;
+    if (kind == TargetClass::ConstantBuffer) {
+        HeapCbv hc;
+        if (!g_descriptors.FindCbv({ ts.heap, ts.base + b.offset }, hc) || !hc.res) return false;
+        uint64_t base = 0;
+        if (!g_resources.VaOf(reinterpret_cast<uint64_t>(hc.res), &base)) return false;
+        out.res = hc.res;
+        out.va = hc.va ? hc.va : base;
+        out.size = hc.size;
+        return true;
+    }
+    ResInfo ri;
+    if (!g_descriptors.Find({ ts.heap, ts.base + b.offset }, ri) || !ri.res) return false;
+    uint64_t base = 0;
+    if (!g_resources.VaOf(reinterpret_cast<uint64_t>(ri.res), &base)) return false;
+    out.res = ri.res;
+    out.va = base;
+    out.size = ri.size;
+    out.texture = !ri.is_buffer;
+    return true;
+}
+
+unsigned CbBytes(uint32_t size)
+{
+    return (size && size <= 65536u) ? (size + 15u) & ~15u : 4096u;
+}
+
+} // namespace
+
+void PublishGameTexturesForDump(command_list* cmd_list, bool game_draw)
 {
     if (!g_diag_arms.dump_game_textures) return;
     device* dev = cmd_list->get_device();
@@ -79,10 +209,41 @@ void PublishGameTexturesForDump(command_list* cmd_list)
                 di, stage, n, bound.unbounded ? " plus an unbounded range" : "");
             MigotoPort::FrameAnalysisNote(line);
         }
+        DumpSlots& pushed = SlotsOf(stage);
         for (uint32_t r = 0; r < 128; ++r) {
             const RegBind& b = regs[r];
-            if (b.param == 0xFF || b.param >= 64 || !b.is_table) continue; // a root SRV is a buffer, not a texture
-            if (!bound.reads(r)) continue; // declared by the layout, never read by the shader
+            if (!bound.reads(r)) { // declared by the layout, never read by the shader
+                if (game_draw) { // an earlier draw's game texture there would be dumped as this draw's
+                    PortApi::UnpushGameTexture(stage, r);
+                    PortApi::PushGameBufferSrv(stage, r, nullptr, 0, 0);
+                }
+                continue;
+            }
+            if (b.param == 0xFF || b.param >= 64) continue;
+            MappedBind mb;
+            if (ResolveMapped(cmd_list, b, TargetClass::ShaderResource, false, mb) && !mb.texture) {
+                char line[240];
+                if (const CallBuffer* first = PublishedBefore(mb.res)) {
+                    snprintf(line, sizeof line,
+                        "%06u %cs-t%u <- GAME buffer res=%p va=%llx bytes=%u: the same buffer as %cs-%c%u, dumped there",
+                        di, stage, r, (void*)mb.res, (unsigned long long)mb.va, mb.size, first->stage, first->cls,
+                        first->reg);
+                    PortApi::PushGameBufferSrv(stage, r, nullptr, 0, 0);
+                    MigotoPort::FrameAnalysisNote(line);
+                    continue;
+                }
+                const int pushed_buf = PortApi::PushGameBufferSrv(stage, r, mb.res, mb.va, mb.size);
+                pushed.buf[r] = true;
+                t_call_buffers.push_back(CallBuffer{ mb.res, stage, 't', r });
+                snprintf(line, sizeof line, "%06u %cs-t%u <- GAME buffer res=%p va=%llx bytes=%u (%s p%u+%u)%s", di,
+                    stage, r, (void*)mb.res, (unsigned long long)mb.va, mb.size, mb.root ? "root SRV" : "table",
+                    (unsigned)b.param, b.offset,
+                    pushed_buf == PortApi::kPushTexOverMod ? " (over a PipeState mod bind the game PSO never reads)"
+                                                           : "");
+                MigotoPort::FrameAnalysisNote(line);
+                continue;
+            }
+            if (!b.is_table) continue;
             const TableStart ts = TableStartOf(dev, root[b.param].table);
             if (!ts) continue;
             const uint32_t slot = ts.base + b.offset;
@@ -109,13 +270,14 @@ void PublishGameTexturesForDump(command_list* cmd_list)
                 src = ri.miss_frame
                     ? "GAME -- NOT STAMPED: the placement's selection was EMPTY (see miss_f), the rule selects a replacement now"
                     : "GAME -- NOT STAMPED though the rule selects a replacement now (no placement miss recorded)";
-            const int pushed = PortApi::PushGameTexture(stage, r, res, hash);
+            const int pushed_tex = PortApi::PushGameTexture(stage, r, res, hash);
+            if (game_draw) pushed.tex[r] = true;
             char line[320];
             snprintf(line, sizeof line,
                 "%06u %cs-t%u <- %s res=%p stamped=%p miss_f=%u placed_f=%u now_f=%u gamehash=%08x rule=%08x rep_now=%d game=%ux%u fmt=%u p%u+%u%s",
                 di, stage, r, src, (void*)res, (void*)ri.swapped, ri.miss_frame, ri.wrote_frame, g_frame_id, chash,
                 rule, rep_now ? 1 : 0, d.width, d.height, d.format, (unsigned)b.param, b.offset,
-                pushed == PortApi::kPushTexOverMod ? " (over a PipeState mod bind the game PSO never reads)" : "");
+                pushed_tex == PortApi::kPushTexOverMod ? " (over a PipeState mod bind the game PSO never reads)" : "");
             MigotoPort::FrameAnalysisNote(line);
         }
     };
@@ -199,7 +361,6 @@ void X27Format(char* buf, size_t cap, const X27Cb cbs[8])
         n += (size_t)k;
     }
 }
-thread_local unsigned t_x27_cb_mask = 0;
 
 void PublishGameDrawForDump(command_list* cmd_list, bool injected, ID3D12Resource* sub6_res, uint64_t sub6_va,
     uint32_t sub6_bytes, uint8_t sub6_verdict)
@@ -207,10 +368,10 @@ void PublishGameDrawForDump(command_list* cmd_list, bool injected, ID3D12Resourc
     if (!MigotoPort::FrameAnalysisArmed()) return;
     t_x24_vb_mask = 0;
     t_x24_ib = false;
-    uint64_t gva[8] = {};
-    uint32_t gsz[8] = {};
-    uint32_t gstr[8] = {};
-    ID3D12Resource* gres[8] = {};
+    uint64_t gva[kVbs] = {};
+    uint32_t gsz[kVbs] = {};
+    uint32_t gstr[kVbs] = {};
+    ID3D12Resource* gres[kVbs] = {};
     uint64_t ib_va = 0;
     uint32_t ib_size = 0;
     uint32_t ib_bytes = 0;
@@ -218,7 +379,7 @@ void PublishGameDrawForDump(command_list* cmd_list, bool injected, ID3D12Resourc
     uint64_t pso = 0;
     {
         auto const& gs = g_command_lists.Gfx(cmd_list);
-        for (unsigned s = 0; s < 8; ++s) {
+        for (unsigned s = 0; s < kVbs; ++s) {
             gva[s] = gs.vb[s].va;
             gsz[s] = gs.vb[s].size;
             gstr[s] = gs.vb[s].stride;
@@ -243,7 +404,7 @@ void PublishGameDrawForDump(command_list* cmd_list, bool injected, ID3D12Resourc
     if (!injected) {
         MigotoPort::SetCurrentInputLayout(pso);
         PublishGameBoundStateForDump(cmd_list);
-        PublishGameTexturesForDump(cmd_list);
+        PublishGameTexturesForDump(cmd_list, true);
         uint64_t base = 0;
         if (ib_va && ib_bytes && alive(ib_res, &base) && ib_va >= base) {
             const unsigned off = (unsigned)(ib_va - base);
@@ -254,7 +415,7 @@ void PublishGameDrawForDump(command_list* cmd_list, bool injected, ID3D12Resourc
             MigotoPort::FrameAnalysisNote(line);
         }
     }
-    for (unsigned s = 0; s < 8; ++s) {
+    for (unsigned s = 0; s < kVbs; ++s) {
         if (s == 6 && injected && sub6_verdict) {
             // What RELOCBIND put on the native list for THIS draw. PipeState never saw it.
             if (sub6_res && sub6_va) {
@@ -299,40 +460,166 @@ void PublishGameDrawForDump(command_list* cmd_list, bool injected, ID3D12Resourc
         MigotoPort::FrameAnalysisNote(line);
     }
     {
-        X27Cb cbs[8];
-        const uint64_t layh = X27ResolveVsCbs(cmd_list, cbs);
-        char desc[420];
-        X27Format(desc, sizeof desc, cbs);
-        char x27[560];
-        snprintf(x27, sizeof x27, "%06u vs-cb map <- %s layout=%llx:%s", di, injected ? "INJECTED" : "GAME",
-            (unsigned long long)layh, desc[0] ? desc : " (layout not mapped)");
-        MigotoPort::FrameAnalysisNote(x27);
-        for (unsigned r = 0; r < 8; ++r) {
-            const X27Cb& o = cbs[r];
-            if (!o.res || !o.va) continue;
-            if (PortApi::PipeStateCbBound('v', r)) continue; // an ini bind: already in the dump as theirs
-            uint64_t base = 0;
-            if (!alive(o.res, &base) || o.va < base) {
-                snprintf(x27, sizeof x27, "%06u vs-cb%u <- GAME va=%llx NOT PUBLISHED: resource %p no longer tracked",
-                    di, r, (unsigned long long)o.va, (void*)o.res);
-                MigotoPort::FrameAnalysisNote(x27);
-                continue;
+        const uint64_t layh = g_command_lists.GfxLayout(cmd_list);
+        RegBind b_vs[16];
+        RegBind b_ps[16];
+        const bool mapped = layh && g_layouts.WithRegMap(layh, [&](const LayoutRegMap& m) {
+            std::copy(std::begin(m.b_vs), std::end(m.b_vs), b_vs);
+            std::copy(std::begin(m.b_ps), std::end(m.b_ps), b_ps);
+        });
+        char cbl[240];
+        if (!mapped) {
+            snprintf(cbl, sizeof cbl, "%06u cb <- %s layout=%llx not mapped: no constant buffer published", di,
+                injected ? "INJECTED" : "GAME", (unsigned long long)layh);
+            MigotoPort::FrameAnalysisNote(cbl);
+        }
+        for (const char stage : { 'v', 'p' }) {
+            const RegBind* regs = stage == 'v' ? b_vs : b_ps;
+            std::array<uint32_t, 16> declared{};
+            g_pipelines.CbufferBytes(pso, stage, declared);
+            for (unsigned r = 0; mapped && r < (unsigned)MigotoPort::kMaxCB; ++r) {
+                MappedBind mb;
+                if (!ResolveMapped(cmd_list, regs[r], TargetClass::ConstantBuffer, false, mb)) continue;
+                if (PortApi::PipeStateCbBound(stage, r)) { // an ini bind or a mod's copy: already in the dump as theirs
+                    snprintf(cbl, sizeof cbl, "%06u %cs-cb%u <- kept: PipeState holds a bind for it", di, stage, r);
+                    MigotoPort::FrameAnalysisNote(cbl);
+                    continue;
+                }
+                const bool by_shader = declared[r] != 0;
+                unsigned bytes = by_shader ? (declared[r] + 15u) & ~15u : CbBytes(mb.size);
+                if (by_shader && mb.size && mb.size < bytes) bytes = mb.size;
+                PortApi::PushGameConstantBufferRecord(stage, r, mb.res, mb.va, bytes);
+                SlotsOf(stage).cb[r] = true;
+                snprintf(cbl, sizeof cbl, "%06u %cs-cb%u <- %s %s p%u+%u res=%p va=%llx bytes=%u (%s)", di, stage, r,
+                    injected ? "INJECTED" : "GAME", mb.root ? "root" : "table", (unsigned)regs[r].param,
+                    regs[r].offset, (void*)mb.res, (unsigned long long)mb.va, bytes,
+                    by_shader ? "the size the shader declares" : "the shader's size unknown");
+                MigotoPort::FrameAnalysisNote(cbl);
             }
-            const unsigned bytes = (o.size && o.size <= 65536u) ? o.size : 4096u;
-            PortApi::PushGameConstantBufferRecord('v', r, o.res, o.va, bytes);
-            t_x27_cb_mask |= 1u << r;
         }
     }
 }
 
 void PublishGameDrawForDumpEnd()
 {
-    for (unsigned s = 0; s < 8; ++s)
+    for (unsigned s = 0; s < kVbs; ++s)
         if (t_x24_vb_mask & (1u << s)) PortApi::PushGameVertexBuffer(s, nullptr, 0, 0, 0, 0);
     if (t_x24_ib) PortApi::PushGameIndexBuffer(nullptr, 0, 0, 0, 0);
-    for (unsigned r = 0; r < 8; ++r)
-        if (t_x27_cb_mask & (1u << r)) PortApi::PushGameConstantBufferRecord('v', r, nullptr, 0, 0);
+    ClearDumpSlots(SlotsOf('v'));
+    ClearDumpSlots(SlotsOf('p'));
+    t_call_buffers.clear();
     t_x24_vb_mask = 0;
     t_x24_ib = false;
-    t_x27_cb_mask = 0;
+}
+
+void DumpGameDispatch(command_list* cmd_list, bool shapekey, uint64_t cs_hash, uint32_t gx, uint32_t gy, uint32_t gz)
+{
+    if (!MigotoPort::FrameAnalysisArmed()) return;
+    struct Found {
+        TargetClass kind;
+        unsigned reg;
+        MappedBind mb;
+    };
+    static thread_local std::vector<Found> found;
+    static thread_local LayoutRegMap rm;
+    found.clear();
+    const uint64_t layh = g_command_lists.CmpLayout(cmd_list);
+    const bool mapped = layh && g_layouts.WithRegMap(layh, [&](const LayoutRegMap& m) { rm = m; });
+    bool char_data = shapekey;
+    auto scan = [&](const RegBind* regs, unsigned n, TargetClass kind) {
+        for (unsigned r = 0; r < n; ++r) {
+            MappedBind mb;
+            if (!ResolveMapped(cmd_list, regs[r], kind, true, mb)) continue;
+            found.push_back(Found{ kind, r, mb });
+            if (!char_data) char_data = g_recognition.InSkinBand(mb.va) || g_recognition.IsCharMeshVb0(mb.va);
+        }
+    };
+    if (mapped) {
+        scan(rm.t_cs, (unsigned)std::size(rm.t_cs), TargetClass::ShaderResource);
+        scan(rm.u_cs, (unsigned)std::size(rm.u_cs), TargetClass::UnorderedAccessView);
+        scan(rm.b_cs, (unsigned)std::size(rm.b_cs), TargetClass::ConstantBuffer);
+    }
+    if (!MigotoPort::FrameAnalysisWantGameDispatch(char_data)) return;
+
+    char line[300];
+    snprintf(line, sizeof line,
+        "CSSetShader(pComputeShader:0x%p, ppClassInstances:0x0000000000000000, NumClassInstances:0) hash=%016llx",
+        reinterpret_cast<void*>(g_command_lists.Gfx(cmd_list).cmp_pso), (unsigned long long)cs_hash);
+    MigotoPort::FrameAnalysisNote(line);
+    if (!mapped) {
+        snprintf(line, sizeof line, "cs <- GAME layout=%llx not mapped: no register published",
+            (unsigned long long)layh);
+        MigotoPort::FrameAnalysisNote(line);
+    }
+    DumpSlots& pushed = SlotsOf('c');
+    for (const Found& f : found) {
+        const MappedBind& mb = f.mb;
+        const char* what = mb.texture ? "texture" : "buffer";
+        const char* where = mb.root ? "root" : "table";
+        const char cls = f.kind == TargetClass::ShaderResource ? 't'
+            : f.kind == TargetClass::UnorderedAccessView      ? 'u'
+                                                              : 'b';
+        const char* verdict = "";
+        char same[64] = {};
+        const CallBuffer* first = mb.texture || f.kind == TargetClass::ConstantBuffer ? nullptr : PublishedBefore(mb.res);
+        if (first)
+            snprintf(same, sizeof same, " -- the same buffer as %cs-%c%u, dumped there", first->stage, first->cls,
+                first->reg);
+        if (f.kind == TargetClass::ShaderResource) {
+            if (PortApi::PipeStateSrvHeld('c', f.reg))
+                verdict = " -- kept: PipeState holds an ini bind there";
+            else if (mb.texture) {
+                PortApi::PushGameTexture('c', f.reg, mb.res, g_tex_identity.HashOf(reinterpret_cast<uint64_t>(mb.res)));
+                pushed.tex[f.reg] = true;
+            } else if (first) {
+                verdict = same;
+            } else {
+                PortApi::PushGameBufferSrv('c', f.reg, mb.res, mb.va, mb.size);
+                pushed.buf[f.reg] = true;
+                t_call_buffers.push_back(CallBuffer{ mb.res, 'c', 't', f.reg });
+            }
+        } else if (f.kind == TargetClass::UnorderedAccessView) {
+            if (f.reg >= (unsigned)MigotoPort::kMaxUAV)
+                verdict = " -- not published: past the 8 UAV registers DX11 has";
+            else if (mb.texture)
+                verdict = " -- not published: a texture UAV";
+            else if (PortApi::PipeStateComputeUavHeld(f.reg))
+                verdict = " -- kept: PipeState holds an ini bind there";
+            else if (first)
+                verdict = same;
+            else if (PortApi::PushGameComputeUav(f.reg, mb.res, mb.size, mb.va) == PortApi::kPushUavNotUavResource)
+                verdict = " -- not published: the resource has no UAV flag, so our record of this descriptor names "
+                          "another resource";
+            else {
+                pushed.uav[f.reg] = true;
+                t_call_buffers.push_back(CallBuffer{ mb.res, 'c', 'u', f.reg });
+            }
+        } else {
+            if (f.reg >= (unsigned)MigotoPort::kMaxCB)
+                verdict = " -- not published: past the 14 constant buffers DX11 has";
+            else if (PortApi::PipeStateCbBound('c', f.reg))
+                verdict = " -- kept: PipeState holds a bind there";
+            else {
+                PortApi::PushGameConstantBufferRecord('c', f.reg, mb.res, mb.va, CbBytes(mb.size));
+                pushed.cb[f.reg] = true;
+            }
+        }
+        snprintf(line, sizeof line, "cs-%c%u <- GAME %s %s p%u res=%p va=%llx bytes=%u%s", cls, f.reg, what,
+            where, (unsigned)(f.kind == TargetClass::ShaderResource ? rm.t_cs[f.reg].param
+                    : f.kind == TargetClass::UnorderedAccessView     ? rm.u_cs[f.reg].param
+                                                                     : rm.b_cs[f.reg].param),
+            (void*)mb.res, (unsigned long long)mb.va, mb.size, verdict);
+        MigotoPort::FrameAnalysisNote(line);
+    }
+    snprintf(line, sizeof line, "Dispatch(ThreadGroupCountX:%u, ThreadGroupCountY:%u, ThreadGroupCountZ:%u)", gx, gy,
+        gz);
+    MigotoPort::FrameAnalysisNote(line);
+    DrawCallInfo dci{};
+    dci.type = DrawCall::Dispatch;
+    dci.ThreadGroupCountX = gx;
+    dci.ThreadGroupCountY = gy;
+    dci.ThreadGroupCountZ = gz;
+    MigotoPort::FrameAnalysisAfterDraw(true, &dci, 0, 0, cs_hash);
+    ClearDumpSlots(pushed);
+    t_call_buffers.clear();
 }

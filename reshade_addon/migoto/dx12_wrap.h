@@ -19,6 +19,7 @@
 
 #include <d3d11_1.h>
 #include <d3d12.h>
+#include <mutex>
 #include <vector>
 #include <string>
 #include <cstdint>
@@ -96,6 +97,15 @@ struct UploadRecord {
     uint64_t recording = 0;
 };
 
+struct UploadFootprint {
+    std::once_flag once;
+    bool ok = false;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+    UINT rows = 0;
+    UINT64 row_bytes = 0;
+    UINT64 total = 0;
+};
+
 struct WrapResource {
     WrapResource() { WrapResourceBorn(); }
     ID3D12Resource* dx12 = nullptr;
@@ -112,6 +122,7 @@ struct WrapResource {
     uint64_t uploaded_seq = 0;
     uint64_t queued_seq = 0;
     UploadRecord flushed;
+    UploadFootprint upload_fp;
     virtual ~WrapResource();
 };
 

@@ -32,6 +32,7 @@
 #include "../rabbitfx/rfx_patch.h"
 #include "../rabbitfx/rfx_patch_srvs.h"
 #include "../rabbitfx/rfx_toggles.h"
+#include "../rabbitfx/weather_follow.h"
 #include "../textures/tex_toggles.h"
 #include "../migoto/dx12_pipeline.h"
 #include "../migoto/dx12_wrap.h"
@@ -74,6 +75,42 @@ static RfxGlowState WithSectionRfxMaps(const RfxGlowState& g, int dm, int comp, 
     return s;
 }
 
+// KatFXMatcap's maps as the section bound them itself (ps-t124..t127), and its x125..w126.
+struct SectionMatcap {
+    D3D12_CPU_DESCRIPTOR_HANDLE tex[4] = {}; // the ini's t124 (matcap 2), t125 (matcap 1), t126, t127 (masks)
+    float params[8] = {};
+    bool armed = false; // a matcap is bound
+};
+
+static SectionMatcap SectionMatcapMaps(int dm, int comp, uint32_t srv_gen0)
+{
+    SectionMatcap m;
+    const MigotoPort::PipeState& st = MigotoPort::State();
+    const int si = MigotoPort::StageIndex('p');
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned reg = kRfxMatcapIniReg + i;
+        if ((int32_t)(st.srv_gen[si][reg] - srv_gen0) <= 0) continue;
+        MigotoPort::WrapView* wv = st.srv[si][reg] ? MigotoPort::AsWrapView(st.srv[si][reg]) : nullptr;
+        if (wv && wv->kind == 't') m.tex[i] = wv->cpu;
+    }
+    m.armed = m.tex[0].ptr || m.tex[1].ptr;
+    if (!m.armed) return m;
+    PortApi::GetIniParam(kRfxMatcapParam, m.params);
+    PortApi::GetIniParam(kRfxMatcapParam + 1, m.params + 4);
+    if (g_debug && DiagOnce("RFX-SECTION-MATCAP", CompKey(dm, comp)))
+        logger::write("RFX-SECTION-MATCAP mod=%d comp=%d: the section bound ps-t%u..t%u -- matcap 1 %s, mask 1 %s, "
+                      "matcap 2 %s, mask 2 %s; x%u=%.2f,%.2f,%.2f,%.2f x%u=%.2f,%.2f,%.2f,%.2f",
+            dm, comp, kRfxMatcapIniReg, kRfxMatcapIniReg + 3, m.tex[1].ptr ? "bound" : "none",
+            m.tex[2].ptr ? "bound" : "none", m.tex[0].ptr ? "bound" : "none", m.tex[3].ptr ? "bound" : "none",
+            kRfxMatcapParam, m.params[0], m.params[1], m.params[2], m.params[3], kRfxMatcapParam + 1, m.params[4],
+            m.params[5], m.params[6], m.params[7]);
+    g_weather.NoteMatcap();
+    const float wet = g_weather.Wet();
+    m.params[1] *= wet;
+    m.params[3] *= wet;
+    return m;
+}
+
 void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
 {
     DrawContext& ctx = run.ctx;
@@ -85,6 +122,9 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
         ? RfxGlowState{}
         : WithSectionRfxMaps(run.rfx.glow, dm, wc ? (int)wc->index : -1, run.hk.srv_gen0);
     const RfxTexLatch rfx_tex = g_tex_toggles.disable ? RfxTexLatch{} : run.rfx.tex;
+    const SectionMatcap matcap = g_tex_toggles.disable
+        ? SectionMatcap{}
+        : SectionMatcapMaps(dm, wc ? (int)wc->index : -1, run.hk.srv_gen0);
     reshade::api::command_list* const cmd_list = da.cmd_list;
     ID3D12GraphicsCommandList* const d3d12_cl = da.d3d12_cl;
     const uint32_t index_count = da.index_count;
@@ -188,9 +228,10 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
     ID3D12PipelineState* rfxp_pso = nullptr;
     uint64_t rfxp_restore = 0;
     bool rfxp_glow = false; // the variant carries the glow block AND this component armed it
+    bool rfxp_matcap = false; // the variant carries the matcap block AND the section bound a matcap
     std::vector<WclSlotOvr> rfxp_binds;
     const bool rfx_censor = DecensorOn();
-    if (g_rfx_toggles.patch && (rfx_glow.fxmap.ptr || rfx_glow.active) && !dc.full_shadow) {
+    if (g_rfx_toggles.patch && (rfx_glow.fxmap.ptr || rfx_glow.active || matcap.armed) && !dc.full_shadow) {
         if (blend_pso) {
             if (DiagOnce("RFXPATCH-BLEND", CompKey(dm, wc ? (int)wc->index : 0)))
                 logger::write(
@@ -202,16 +243,25 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
             unsigned win_base = 0;
             unsigned win_count = 0;
             bool has_glow = false;
-            rfxp_pso = g_rfx_patch.Variant(cmd_list->get_device(), rfxp_restore, &ps_max, &has_glow, rfx_censor);
+            bool has_matcap = false;
+            rfxp_pso = g_rfx_patch.Variant(
+                cmd_list->get_device(), rfxp_restore, &ps_max, &has_glow, rfx_censor, matcap.armed, &has_matcap);
+            if (rfxp_pso && !has_matcap && !rfx_glow.fxmap.ptr && !rfx_glow.active) {
+                if (DiagOnce("RFXPATCH-MATCAP", (int)(((rfxp_restore ^ (rfxp_restore >> 32)) * 31u) & 0x7fffffff)))
+                    logger::write("RFXPATCH mod=%d comp=%d pso=%llx: the section bound a matcap and the pixel shader "
+                                  "takes no matcap block (RFXPATCH ps= line above) -- drawn unpatched",
+                        dm, wc ? (int)wc->index : -1, (unsigned long long)rfxp_restore);
+                rfxp_pso = nullptr;
+            }
             if (rfxp_pso && layout_pso) {
-                rfxp_pso = g_pso_variants.InputLayout(
-                    cmd_list->get_device(), rfxp_restore, layout_ovr.elements, layout_ovr.count, rfx_censor, true);
+                rfxp_pso = g_pso_variants.InputLayout(cmd_list->get_device(), rfxp_restore, layout_ovr.elements,
+                    layout_ovr.count, rfx_censor, true, matcap.armed);
                 if (!rfxp_pso && DiagOnce("RFXPATCH-LAYOUT", CompKey(dm, wc ? (int)wc->index : 0)))
                     logger::write(
                         "RFXPATCH mod=%d comp=%d: no input-layout variant carrying the patched PS -- drawn unpatched",
                         dm, wc ? (int)wc->index : -1);
             }
-            const unsigned top_reg = has_glow ? kRfxParamsReg : kRfxCutoutReg;
+            const unsigned top_reg = has_matcap ? kRfxMatcapReg[3] : has_glow ? kRfxParamsReg : kRfxCutoutReg;
             if (rfxp_pso && !g_rfx_bind.Param0Covers(cmd_list, ps_max > top_reg ? ps_max : top_reg, &win_base, &win_count)) {
                 if (DiagOnce("RFXPATCH-WINDOW", (int)(((rfxp_restore ^ (rfxp_restore >> 32)) * 31u) & 0x7fffffff)))
                     logger::write(
@@ -229,14 +279,20 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
             }
             if (rfxp_pso) {
                 rfxp_binds.push_back({ (int)kRfxCutoutReg, rfx_glow.fxmap.ptr ? rfx_glow.fxmap : null_tex, false });
-                if (has_glow) {
+                if (has_glow || has_matcap) {
                     D3D12_CPU_DESCRIPTOR_HANDLE prm{ 0 };
-                    if (rfx_glow.active)
-                        prm = g_rfx_patch_srvs.ParamsSrv(rfx_glow.hue, rfx_glow.sat, rfx_glow.val, rfx_glow.brightness);
-                    rfxp_glow = (prm.ptr != 0);
-                    rfxp_binds.push_back({ (int)kRfxGlowReg, rfxp_glow ? rfx_glow.map : null_tex, false });
-                    rfxp_binds.push_back({ (int)kRfxParamsReg, rfxp_glow ? prm : null_buf, false });
+                    if (rfx_glow.active || has_matcap)
+                        prm = g_rfx_patch_srvs.ParamsSrv(rfx_glow.hue, rfx_glow.sat, rfx_glow.val, rfx_glow.brightness,
+                            has_matcap ? matcap.params : nullptr);
+                    rfxp_glow = has_glow && rfx_glow.active && prm.ptr != 0;
+                    rfxp_matcap = has_matcap && prm.ptr != 0;
+                    if (has_glow) rfxp_binds.push_back({ (int)kRfxGlowReg, rfxp_glow ? rfx_glow.map : null_tex, false });
+                    rfxp_binds.push_back({ (int)kRfxParamsReg, prm.ptr ? prm : null_buf, false });
                 }
+                if (has_matcap)
+                    for (unsigned i = 0; i < 4; ++i)
+                        rfxp_binds.push_back(
+                            { (int)kRfxMatcapReg[i], rfxp_matcap && matcap.tex[i].ptr ? matcap.tex[i] : null_tex, false });
             }
         }
     }
@@ -255,10 +311,11 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
         const bool bound = tbind.applied;
         if (DiagOnce("RFXPATCH-DRAW",
                 (int)((((rfxp_restore ^ (rfxp_restore >> 32)) * 31u) + (uint64_t)(wc ? wc->index : 0)) & 0x7fffffff)))
-            logger::write("RFXPATCH draw mod=%d comp=%d pso=%llx rtv=%u -> variant %p, fx map %s, glow %s: %s", dm,
-                wc ? (int)wc->index : -1, (unsigned long long)rfxp_restore, draw_rt.rtv_count, (void*)rfxp_pso,
+            logger::write("RFXPATCH draw mod=%d comp=%d pso=%llx rtv=%u -> variant %p, fx map %s, glow %s, matcap %s: %s",
+                dm, wc ? (int)wc->index : -1, (unsigned long long)rfxp_restore, draw_rt.rtv_count, (void*)rfxp_pso,
                 rfx_glow.fxmap.ptr ? "bound" : "null",
                 rfxp_glow ? "bound" : (rfx_glow.active ? "ARMED BUT NOT IN THIS VARIANT" : "null"),
+                rfxp_matcap ? "bound" : (matcap.armed ? "ARMED BUT NOT IN THIS VARIANT" : "null"),
                 bound ? "BOUND" : "NOT bindable (no param0 window: RABBITFX-BAIL above) -- drawn unpatched");
         if (bound) {
             d3d12_cl->SetPipelineState(rfxp_pso);
@@ -267,6 +324,7 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
         } else {
             rfxp_pso = nullptr;
             rfxp_glow = false;
+            rfxp_matcap = false;
             ++g_rfx_stats.patch_nobind;
         }
     }

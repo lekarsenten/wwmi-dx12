@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <windows.h>
 #include "../core/sharded_map.h"
+#include "../migoto/prof_core.h"
 
 namespace reshade::api {
 struct command_list;
@@ -72,6 +73,10 @@ enum HpHook {
 namespace HotPath {
 
 inline std::atomic<bool> g_on{ false };
+inline bool Tracing()
+{
+    return g_on.load(std::memory_order_relaxed);
+}
 
 struct Rec;
 Rec* RecFor(reshade::api::command_list* cl);
@@ -154,10 +159,29 @@ struct Scope {
     }
 };
 
+inline thread_local int t_hook_depth = 0;
+struct HookSpan {
+    int64_t t0 = -1;
+    HookSpan()
+    {
+        if (t_hook_depth++ == 0 && g_prof_enabled) t0 = prof_qpc_now();
+    }
+    ~HookSpan()
+    {
+        --t_hook_depth;
+        if (t0 < 0) return;
+        const uint64_t ns = (uint64_t)((prof_qpc_now() - t0) * 1000000000.0 / (double)prof_qpc_freq());
+        const int slot = ProfThreadSlot();
+        g_prof_hook_ns_t[slot].fetch_add(ns, std::memory_order_relaxed);
+        g_prof_hook_n_t[slot].fetch_add(1u, std::memory_order_relaxed);
+    }
+};
+
 template <auto Fn, int K> struct Wrap;
 template <typename R, typename... A, R (*Fn)(A...), int K> struct Wrap<Fn, K> {
     static R call(A... a)
     {
+        HookSpan whole;
         Scope s(K, ListArg(a...));
         return Fn(a...);
     }
@@ -167,6 +191,10 @@ template <typename R, typename... A, R (*Fn)(A...), int K> struct Wrap<Fn, K> {
 #define HP(name) (&HotPath::Wrap<&on_##name, HK_##name>::call)
 #else
 namespace HotPath {
+inline bool Tracing()
+{
+    return false;
+}
 inline void Init() {}
 inline void OnReset(reshade::api::command_list*) {}
 inline void OnClose(reshade::api::command_list*) {}

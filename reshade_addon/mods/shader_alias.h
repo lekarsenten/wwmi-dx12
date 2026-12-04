@@ -18,6 +18,9 @@ bool ShaderOverrideMatches(uint64_t shader_hash, std::wstring* first_section);
 // game's own draw or dispatch.
 bool RunShaderOverrides(
     uint64_t shader_hash, const PortApi::DrawInfo* draw = nullptr, reshade::api::command_list* cmd_list = nullptr);
+// True when no [ShaderOverride*] can run for a draw with these shaders, by their own hashes or their DX11 partners'.
+// Remembered per thread for the current parse.
+bool ShaderOverridesNone(uint64_t vs, uint64_t ps, uint64_t gs);
 #ifdef WWMI_DEBUG
 // The debug pipe's `alias`: lists every alias, or sets / removes one looked up ahead of the .shaderpairs files.
 std::string ShaderAliasCommand(const std::vector<std::string>& args);

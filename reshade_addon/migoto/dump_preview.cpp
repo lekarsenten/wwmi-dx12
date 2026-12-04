@@ -7,6 +7,7 @@
 #include "../core/log.h"
 #include "../core/d3d12_barrier.h"
 #include "../core/d3d12_name.h"
+#include "../core/vram_ledger.h"
 #include <ScreenGrab.h>
 #include <wincodec.h>
 #include <d3d12.h>
@@ -217,6 +218,7 @@ bool DumpPreviewJpeg(ID3D11Device* dev11, ID3D11DeviceContext* ctx, ID3D11Textur
             return false;
         }
         DevName(dst, L"wwmi dump preview");
+        VramLedger::Track(dst, VramKind::Other);
     }
     ID3D11Texture2D* staging = nullptr;
     {

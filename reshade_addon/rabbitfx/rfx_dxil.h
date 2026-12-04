@@ -33,6 +33,8 @@ struct RfxDxilSpec {
     bool decensor = false;
     bool inject = true; // false: the decensor constants only, no SRVs added (the game's own root signature)
     std::vector<RfxDxilCut> cuts; // not empty: these cuts alone -- no RabbitFX blocks, no decensor
+    bool matcap = false; // the dual-layer matcap (KatFXMatcap) on o0.xyz / o3.xyz; params in params_reg [1], [2]
+    unsigned matcap_reg[4] = { 53, 54, 55, 56 }; // Texture2D: the ini's t124, t125, t126, t127
 };
 
 // One float a shader reads from a constant buffer: cb<reg>[row].xyzw[comp]. reg 0xFF: not a plain CB load.
@@ -58,13 +60,13 @@ struct RfxDxilResult {
     unsigned srv_max_reg = 0;
     bool has_glow = false;
     std::string glow_why;
+    bool has_matcap = false;
+    std::string matcap_why; // why not, or where: the normal's values and the cb0 range
     unsigned decensored = 0; // COLOR0.w - 1/3 constants moved to -0.15
     unsigned degated = 0; // dither subtractions neutralised
     unsigned unmasked = 0; // FMin - 1/3 discard thresholds moved to +1
     unsigned unveiled = 0; // fixed opacities min(first, second) of one CB made min(second, second)
-#ifdef WWMI_DEBUG
     std::vector<RfxOpacitySite> opacity; // where each of those switches and mins reads the material
-#endif
 };
 
 bool RfxDxilInit(const wchar_t* dll_dir, std::string& why);

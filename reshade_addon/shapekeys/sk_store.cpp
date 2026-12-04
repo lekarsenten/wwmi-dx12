@@ -5,6 +5,7 @@
 #include "../migoto/dx12_pipeline.h"
 #include "../core/gpu_progress.h"
 #include "../core/d3d12_name.h"
+#include "../core/vram_ledger.h"
 #include <cwctype>
 
 ShapekeyToggles g_sk_toggles;
@@ -297,6 +298,7 @@ void ShapekeyStore::SnapshotCb0(reshade::api::command_list* cmd_list, const std:
         }
         snap = reinterpret_cast<ID3D12Resource*>(sh.handle);
         DevName(snap, L"wwmi cb snapshot");
+        VramLedger::Track(snap, VramKind::ConstantCopy);
         const uint64_t snap_gpu_va = snap->GetGPUVirtualAddress();
         if (undersized) {
             std::lock_guard<std::mutex> lk(mutex_);

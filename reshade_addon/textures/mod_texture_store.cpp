@@ -1,8 +1,9 @@
 // mod_texture_store.cpp -- see mod_texture_store.h.
 #include "mod_texture_store.h"
+#include "../core/d3d12_size.h"
 #include "../core/log.h"
-#include "tex_lod.h" // TexLodCache::Init: the LOD cache read again on F5
-#include "tex_look.h" // TexLook::Init: a seed dropped in since taken on F5
+#include "tex_lod.h" // TexLodCache::Init: the LOD cache read again on F10
+#include "tex_look.h" // TexLook::Init: a seed dropped in since taken on F10
 #include "../migoto/port_api.h" // their [Resource*] registry
 #include "../instrumentation/profiler.h" // ET:TexStore
 #include <windows.h>
@@ -383,7 +384,7 @@ int ModTextureStore::DescribeTexture(ID3D12Device* dev, ID3D12Resource* dx12, co
         if (names_.size() <= index) names_.resize(index + 1);
         names_[index] = name;
     }
-    Publish(index, Entry{ h, dx12 }, dev->GetResourceAllocationInfo(0, 1, &rd).SizeInBytes);
+    Publish(index, Entry{ h, dx12 }, D3D12AllocationBytes(dev, rd));
     return (int)index;
 }
 
@@ -450,13 +451,22 @@ bool ModTextureStore::SubstantiateWclResources()
 
 void ModTextureStore::Tick()
 {
+    const bool matches = matches_pending_.exchange(false);
     if (reload_pending_) {
         DoReload();
         reload_pending_ = false;
+    } else if (matches) {
+        g_tex_lod.Init();
+        g_tex_look.Init();
     }
 }
 
 void ModTextureStore::Reload()
 {
     reload_pending_ = true;
+}
+
+void ModTextureStore::ReloadMatches()
+{
+    matches_pending_.store(true);
 }

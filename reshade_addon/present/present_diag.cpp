@@ -1,6 +1,7 @@
 // present_diag.cpp -- see present_diag.h.
 #include "../addon_common.h"
 #include "present_diag.h"
+#include "../core/utils.h"
 #include "../mods/character_recognition.h"
 #include "../rabbitfx/rabbitfx_bind.h"
 #include "../hooks/pipeline_registry.h" // PipelineRegistry::TakeStats
@@ -163,8 +164,8 @@ void PresentDiag::Heartbeat(uint32_t texinj_last)
                     "commit %.1f of %.1f GiB",
                     g_frame_id, (unsigned long long)ph.created, ph.created_us / 1000.0, ph.created_max_us / 1000.0,
                     (unsigned long long)ph.destroyed, ph.destroyed_us / 1000.0, cs.ps_patched, cs.ps_failed,
-                    cs.variants, ms.ullAvailPhys / 1073741824.0,
-                    (ms.ullTotalPageFile - ms.ullAvailPageFile) / 1073741824.0, ms.ullTotalPageFile / 1073741824.0);
+                    cs.variants, ms.ullAvailPhys / kGiB, (ms.ullTotalPageFile - ms.ullAvailPageFile) / kGiB,
+                    ms.ullTotalPageFile / kGiB);
             }
         }
     }
@@ -192,7 +193,7 @@ void PresentDiag::HealthHeartbeat()
             const PsoCloneStats ps = g_pso_clones.Stats();
             logger::write(
                 "PSOCLONE held=%zu (%.1f MB) shared code: %zu shader(s), %.1f MB; forgotten=%u variants_released=%u",
-                ps.clones, ps.bytes / (1024.0 * 1024.0), ps.code_blobs, ps.code_bytes / (1024.0 * 1024.0), ps.forgotten,
+                ps.clones, ps.bytes / kMiB, ps.code_blobs, ps.code_bytes / kMiB, ps.forgotten,
                 ps.variants_released);
         }
         {

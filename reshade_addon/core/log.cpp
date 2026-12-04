@@ -3,7 +3,8 @@
 #include <atomic>
 #include <unordered_map>
 #include <vector>
-#include <share.h>
+#include <fcntl.h> // _O_TEXT
+#include <io.h> // _open_osfhandle, _close
 #include <locale.h> // _create_locale / _locale_t for the per-call UTF-8 formatting locale
 
 namespace logger {
@@ -45,6 +46,32 @@ DWORD copy_to(const wchar_t* dst)
     return err;
 }
 
+DWORD move_to(const wchar_t* dst)
+{
+    if (!g_log_inited) return ERROR_FILE_NOT_FOUND;
+    EnterCriticalSection(&g_log_cs);
+    if (g_log_file != nullptr) fflush(g_log_file);
+    const DWORD err = MoveFileExW(g_log_path.c_str(), dst, 0) != FALSE ? ERROR_SUCCESS : GetLastError();
+    if (err == ERROR_SUCCESS) g_log_path = dst;
+    LeaveCriticalSection(&g_log_cs);
+    return err;
+}
+
+static FILE* OpenLog(const wchar_t* path)
+{
+    const HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    const int fd = _open_osfhandle((intptr_t)h, _O_TEXT);
+    if (fd < 0) {
+        CloseHandle(h);
+        return nullptr;
+    }
+    FILE* f = _fdopen(fd, "wt");
+    if (f == nullptr) _close(fd);
+    return f;
+}
+
 void init(const wchar_t* log_path)
 {
     if (g_log_inited) return;
@@ -58,7 +85,7 @@ void init(const wchar_t* log_path)
         _wremove(prev.c_str());
         (void)_wrename(log_path, prev.c_str());
     }
-    g_log_file = _wfsopen(log_path, L"w", _SH_DENYNO);
+    g_log_file = OpenLog(log_path);
     g_log_inited = true;
 }
 

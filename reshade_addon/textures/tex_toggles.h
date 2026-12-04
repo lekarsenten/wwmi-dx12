@@ -51,15 +51,17 @@ struct TexStats {
 };
 extern TexStats g_tex_stats;
 
-inline constexpr int kTexBudgetSteps = 6;
+inline constexpr int kTexBudgetSteps = 7;
+inline constexpr int kTexBudgetBalanced = 1; // the game's share (A25) first, the rest as Mods first
+inline constexpr int kTexBudgetFirstSize = 3; // 1024 MB, then halving
 inline const char* TexBudgetName(int step)
 {
-    static const char* const names[] = { "Original", "Auto", "1024 MB", "512 MB", "256 MB", "128 MB" };
+    static const char* const names[] = { "Original", "Balanced", "Mods first", "1024 MB", "512 MB", "256 MB", "128 MB" };
     return step >= 0 && step < kTexBudgetSteps ? names[step] : names[0];
 }
 inline unsigned TexBudgetMb(int step) // 0 = no per-mod ceiling
 {
-    return step >= 2 && step < kTexBudgetSteps ? 1024u >> (step - 2) : 0u;
+    return step >= kTexBudgetFirstSize && step < kTexBudgetSteps ? 1024u >> (step - kTexBudgetFirstSize) : 0u;
 }
 inline bool TexCollects(int step) // the collector (tex_gc) runs
 {

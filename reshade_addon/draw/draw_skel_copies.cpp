@@ -41,8 +41,25 @@ static double SkelBonesRms(const SkelBones& a, const SkelBones& b)
     return std::sqrt(d / n);
 }
 
+#ifdef WWMI_DEBUG
+static std::string CompList(uint32_t mask)
+{
+    std::string s;
+    for (unsigned c = 0; c < 32; ++c)
+        if (mask & (1u << c)) s += (s.empty() ? "" : ",") + std::to_string(c);
+    return s.empty() ? "-" : s;
+}
+#endif
+
 void SkeletonCopyTracker::Roll(SkelCopyMod& m, int dm)
 {
+#ifdef WWMI_DEBUG
+    if (ProbeArmed() && (m.cur.size() >= 2 || m.prev_keys.size() >= 2))
+        for (const SkelCopySeen& e : m.cur)
+            logger::report("SKCOPY-FRAME f=%u mod=%d skeleton #%u vs-cb2=%llx (+%zu joined) drew %s, shadow %s", m.frame,
+                dm, e.slot, (unsigned long long)e.key, e.keys.size(), CompList(e.drew).c_str(),
+                CompList(e.drew_shadow).c_str());
+#endif
     m.prev_slots.clear();
     m.prev_bones.clear();
     size_t comps = 0;
@@ -81,6 +98,11 @@ void SkeletonCopyTracker::Roll(SkelCopyMod& m, int dm)
             for (size_t c = 0; c < e.cb4.size(); ++c)
                 if (e.cb4[c].va) pb[c] = e.cb4[c].bones;
         }
+    }
+    m.prev_still.clear();
+    for (const SkelCopySeen& e : m.cur) {
+        if (m.prev_still.size() <= e.slot) m.prev_still.resize(e.slot + 1, 0);
+        m.prev_still[e.slot] = e.still ? 1 : 0;
     }
     m.prev_keys.clear();
     for (const SkelCopySeen& e : m.cur) {
@@ -156,33 +178,52 @@ unsigned SkeletonCopyTracker::CopySlot(reshade::api::command_list* cl, int dm, i
             taken[e.slot] = 1;
         }
         auto free_slot = [&](unsigned k) { return k >= taken.size() || !taken[k]; };
+        auto prev_still = [&](unsigned k) { return k < m.prev_still.size() && m.prev_still[k] != 0; };
         unsigned slot = ~0u;
         double best = -1;
+        bool still = true;
         const char* why = "a new copy";
         if (was != ~0u && free_slot(was)) {
             slot = was;
+            still = prev_still(was);
             why = "its skeleton of last frame";
         }
         if (slot == ~0u && !m.prev_bones.empty() && b4_res && b4_va) {
             const SkelBones mine = SkelBonesOf(b4_res, b4_va);
+            unsigned moving_slot = ~0u;
+            double moving_best = -1;
             for (unsigned k : m.prev_slots) {
                 if (!free_slot(k) || k >= m.prev_bones.size()) continue;
                 const std::vector<SkelBones>& pbs = m.prev_bones[k];
-                for (size_t c = 0; c < pbs.size(); ++c) {
-                    if (c != (size_t)comp) continue;
-                    const double d = SkelBonesRms(mine, pbs[c]);
-                    if (d >= 0 && (best < 0 || d < best)) {
-                        best = d;
-                        slot = k;
-                    }
+                if ((size_t)comp >= pbs.size()) continue;
+                const double d = SkelBonesRms(mine, pbs[comp]);
+                if (d < 0) continue;
+                if (best < 0 || d < best) {
+                    best = d;
+                    slot = k;
+                }
+                if (!prev_still(k) && (moving_best < 0 || d < moving_best)) {
+                    moving_best = d;
+                    moving_slot = k;
                 }
             }
-            if (slot != ~0u) why = "nearest bones of last frame";
+            if (slot != ~0u && best < kStillRms) {
+                why = "the same still pose as last frame";
+            } else if (moving_slot != ~0u) {
+                slot = moving_slot;
+                best = moving_best;
+                still = false;
+                why = "nearest bones of last frame's moving copy";
+            } else if (slot != ~0u) {
+                still = false;
+                why = "nearest bones of last frame";
+            }
         }
         if (slot == ~0u)
             for (unsigned k : m.prev_slots)
                 if (free_slot(k)) {
                     slot = k;
+                    still = m.prev_slots.size() > 1 && prev_still(k);
                     why = "the copy of last frame";
                     break;
                 }
@@ -191,6 +232,7 @@ unsigned SkeletonCopyTracker::CopySlot(reshade::api::command_list* cl, int dm, i
             while (!free_slot(slot)) ++slot;
         }
         m.cur.push_back(SkelCopySeen{ key, slot });
+        m.cur.back().still = still;
         if (was != ~0u && was != slot && g_debug && LogBudget("SKCOPIES-MOVED", Mods().At(dm).wcl_ns, 64))
             logger::write(
                 "SKCOPIES-MOVED mod=%d comp=%d f=%u: vs-cb2 %llx drew on skeleton #%u last frame, now on #%u (%s, rms %.3f)",
@@ -211,6 +253,9 @@ unsigned SkeletonCopyTracker::CopySlot(reshade::api::command_list* cl, int dm, i
                 why, best);
     }
     SkelCopySeen& e = m.cur[at];
+#ifdef WWMI_DEBUG
+    if (comp < 32) (shadow ? e.drew_shadow : e.drew) |= 1u << comp;
+#endif
     if (b4_va && std::find(e.cb4_drawn.begin(), e.cb4_drawn.end(), b4_va) == e.cb4_drawn.end())
         e.cb4_drawn.push_back(b4_va);
     if (!shadow && b4_va) {

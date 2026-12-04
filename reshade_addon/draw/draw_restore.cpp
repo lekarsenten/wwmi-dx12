@@ -1,5 +1,6 @@
 // draw_restore.cpp -- the game's bindings put back after an injected draw. See draw_inject.h.
 #include "../addon_common.h"
+#include "../core/utils.h"
 #include "../hooks/cmd_bind_hooks.h"
 #include "../hooks/descriptor_shadow.h"
 #include "../hooks/pipeline_registry.h"
@@ -8,6 +9,7 @@
 #include "../migoto/dx12_pipeline.h"
 #include "../migoto/port_api.h"
 #include "../instrumentation/gpu_timer.h"
+#include "../rabbitfx/decensor_cb.h"
 #include "../rabbitfx/pso_variant.h"
 #include "../textures/mod_texture_store.h"
 #include "../textures/tex_identity.h"
@@ -229,13 +231,15 @@ static void NoteCbNotPushed(
 }
 #endif
 
-uint16_t PushGameConstantBuffers(reshade::api::command_list* cmd_list, char stage, uint16_t skip)
+uint16_t PushGameConstantBuffers(reshade::api::command_list* cmd_list, char stage, uint16_t skip, bool unveil)
 {
     const uint64_t pso = g_command_lists.Gfx(cmd_list).gfx_pso;
     const CmdGfxRoot& g = g_command_lists.GfxRoot(cmd_list);
     uint16_t pushed = 0;
     std::array<uint32_t, 16> declared_by_reg;
     if (!g_pipelines.CbufferBytes(pso, stage, declared_by_reg)) return pushed;
+    uint64_t ps_hash = 0;
+    if (unveil && stage == 'p') cmd_list->get_private_data(s_iid_ps_hash, &ps_hash);
     for (unsigned reg = 0; reg < MigotoPort::kMaxCB; ++reg) {
         if ((skip >> reg) & 1u) continue;
         const uint32_t declared = declared_by_reg[reg];
@@ -250,7 +254,10 @@ uint16_t PushGameConstantBuffers(reshade::api::command_list* cmd_list, char stag
 #endif
             continue;
         }
-        PortApi::PushGameConstantBuffer(stage, reg, cb->res, cb->va, declared);
+        ID3D12Resource* res = cb->res;
+        uint64_t va = cb->va;
+        if (ps_hash) g_decensor_cbs.Unveil(ps_hash, reg, declared, &res, &va);
+        PortApi::PushGameConstantBuffer(stage, reg, res, va, declared);
         pushed |= (uint16_t)(1u << reg);
     }
     return pushed;
@@ -343,15 +350,6 @@ static uint32_t NoteOverridePick(
         (unsigned long long)ps, reg, game_hash, PickName(value).c_str(),
         skipped ? (" (" + std::to_string(skipped) + " change(s) since the last line)").c_str() : "");
     return game_hash;
-}
-
-static std::string Utf8(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-    std::string s((size_t)n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr, nullptr);
-    return s;
 }
 
 std::string OverridePickReport(uint32_t game_hash)

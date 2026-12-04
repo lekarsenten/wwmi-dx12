@@ -129,19 +129,36 @@ struct PagedViewMap {
         Rec* recs = page_of(key / kPage, create);
         return recs ? recs + ((key % kPage) >> s) : nullptr;
     }
+    Rec* live_rec(uint64_t key, uint32_t at_seq, ID3D12Resource** res)
+    {
+        Rec* r = rec_of(key, false);
+        if (!r) return nullptr;
+        if (r->key.load(std::memory_order_acquire) != key) return nullptr;
+        if (at_seq && (int32_t)(r->seq.load(std::memory_order_acquire) - at_seq) > 0) return nullptr;
+        *res = std::atomic_ref<ID3D12Resource*>(r->val.res).load(std::memory_order_acquire);
+        return *res ? r : nullptr;
+    }
+    static bool still_live(const Rec* r, uint64_t key, uint32_t at_seq)
+    {
+        if (r->key.load(std::memory_order_acquire) != key) return false; // re-keyed meanwhile: a miss
+        return !at_seq || (int32_t)(r->seq.load(std::memory_order_acquire) - at_seq) <= 0;
+    }
     // The record at `key`, if it exists and -- with `at_seq` -- was made no later than at_seq (wrap-safe).
     bool find_seq(uint64_t key, uint32_t at_seq, ResInfo& out)
     {
-        Rec* r = rec_of(key, false);
+        ID3D12Resource* res = nullptr;
+        Rec* r = live_rec(key, at_seq, &res);
         if (!r) return false;
-        if (r->key.load(std::memory_order_acquire) != key) return false;
-        if (at_seq && (int32_t)(r->seq.load(std::memory_order_acquire) - at_seq) > 0) return false;
-        ID3D12Resource* res = std::atomic_ref<ID3D12Resource*>(r->val.res).load(std::memory_order_acquire);
-        if (!res) return false;
         out = r->val;
         out.res = res; // torn non-res fields tolerated
-        if (r->key.load(std::memory_order_acquire) != key) return false; // re-keyed meanwhile: a miss
-        return !at_seq || (int32_t)(r->seq.load(std::memory_order_acquire) - at_seq) <= 0;
+        return still_live(r, key, at_seq);
+    }
+    // find_seq's resource alone, without copying the record.
+    ID3D12Resource* res_seq(uint64_t key, uint32_t at_seq)
+    {
+        ID3D12Resource* res = nullptr;
+        Rec* r = live_rec(key, at_seq, &res);
+        return r && still_live(r, key, at_seq) ? res : nullptr;
     }
     bool find(uint64_t key, ResInfo& out) { return find_seq(key, 0, out); }
     uint32_t current_seq() const { return seq.load(std::memory_order_acquire); }
@@ -343,25 +360,59 @@ struct FlatHeapMap {
                 e.vis.load(std::memory_order_relaxed) != 0, e.arr.load(std::memory_order_relaxed));
         });
     }
+    static const Slot* written(const Entry* e, uint32_t offset, uint32_t* seq, uint64_t* src)
+    {
+        const Slot* p = at(const_cast<Entry*>(e), offset);
+        if (!p) return nullptr;
+        *seq = p->seq.load(std::memory_order_acquire);
+        if (!*seq) return nullptr;
+        *src = p->src.load(std::memory_order_relaxed);
+        return p;
+    }
+    // rewritten meanwhile: a miss (two writes of one frame may share a seq, so the handle is checked too)
+    static bool unchanged(const Slot* p, uint32_t seq, uint64_t src)
+    {
+        return p->seq.load(std::memory_order_acquire) == seq && p->src.load(std::memory_order_relaxed) == src;
+    }
     // The slot's view record, if the record at its handle was made before the slot was written.
     bool find_in(PagedViewMap& views, const Entry* e, uint32_t offset, ResInfo& out)
     {
-        const Slot* p = at(const_cast<Entry*>(e), offset);
+        uint32_t seq = 0;
+        uint64_t h = 0;
+        const Slot* p = written(e, offset, &seq, &h);
         if (!p) return false;
-        const uint32_t seq = p->seq.load(std::memory_order_acquire);
-        if (!seq) return false;
-        const uint64_t h = p->src.load(std::memory_order_relaxed);
         if (!views.find_seq(h, seq, out)) return false;
         out.swapped = p->swapped.load(std::memory_order_acquire);
         out.miss_frame = p->miss_frame;
         out.wrote_frame = p->frame;
         out.wrote_src = p->src_kind;
-        // rewritten meanwhile: a miss (two writes of one frame may share a seq, so the handle is checked too)
-        return p->seq.load(std::memory_order_acquire) == seq && p->src.load(std::memory_order_relaxed) == h;
+        return unchanged(p, seq, h);
+    }
+    // find_in's resource alone.
+    ID3D12Resource* res_in(PagedViewMap& views, const Entry* e, uint32_t offset)
+    {
+        uint32_t seq = 0;
+        uint64_t h = 0;
+        const Slot* p = written(e, offset, &seq, &h);
+        if (!p) return nullptr;
+        ID3D12Resource* const res = views.res_seq(h, seq);
+        return res && unchanged(p, seq, h) ? res : nullptr;
     }
     bool find(PagedViewMap& views, const HeapKey& k, ResInfo& out)
     {
         return find_in(views, entry_of(k.heap), k.offset, out);
+    }
+    // find_in's slot fields alone: the mod texture stamped over it and when it was written, without its view record.
+    bool stamp_in(const Entry* e, uint32_t offset, ID3D12Resource** swapped, uint32_t* wrote_frame, uint8_t* wrote_src)
+    {
+        uint32_t seq = 0;
+        uint64_t h = 0;
+        const Slot* p = written(e, offset, &seq, &h);
+        if (!p) return false;
+        *swapped = p->swapped.load(std::memory_order_acquire);
+        *wrote_frame = p->frame;
+        *wrote_src = p->src_kind;
+        return unchanged(p, seq, h);
     }
     // The slot holds the view created at `src` (its own handle for a view made or placed here), as of `seq`.
     static void set_at(Slot* p, uint64_t src, uint32_t seq, uint32_t frame, uint8_t kind, ID3D12Resource* swapped)
@@ -517,6 +568,8 @@ public:
     // What a heap slot holds: its view record, the mod texture stamped over it, and when it was written.
     bool Find(const HeapKey& key, ResInfo& out);
     bool FindIn(FlatHeapMap::Entry* e, uint32_t offset, ResInfo& out);
+    ID3D12Resource* ResIn(FlatHeapMap::Entry* e, uint32_t offset);
+    bool StampIn(const HeapKey& key, ID3D12Resource** swapped, uint32_t* wrote_frame, uint8_t* wrote_src);
     // The resource a view handle was created on.
     bool FindView(uint64_t view, ResInfo& out);
     FlatHeapMap::Entry* EntryOf(uint64_t heap);

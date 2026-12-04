@@ -9,15 +9,25 @@
 // that rule's section makes under the mod's current variables.
 class TexSelector {
 public:
+    // What a remembered selection was made under; read once for a draw's slots, again after each selection run.
+    struct Gens {
+        bool cache_ok = false;
+        unsigned load_gen = 0;
+        unsigned inputs_gen = 0;
+        unsigned tex_gen = 0;
+        long churn = 0;
+    };
+    static Gens CurrentGens();
     // Resolve the selected mod TexResource index for a vanilla hash (honors $var/key conditionals). -1 = none.
     int SelectIdx(uint32_t hash, unsigned mip);
     int SelectIdxNs(uint32_t hash, const wchar_t* ns, uint64_t ns_hash, unsigned mip);
+    int SelectIdxNs(uint32_t hash, const wchar_t* ns, uint64_t ns_hash, unsigned mip, Gens& gens);
     // How many mips down the game draws `hash` against the mod target `target` (A20): 0 for the target itself, else
     // its proven low's mip; unknown otherwise.
     unsigned DrawnMip(uint32_t hash, uint32_t target);
     uint32_t RuleHashFor(uint32_t hash);
-    // The rule the texture's own data proves -- its hash, or a texture-cache link -- never a pipe alias: what the
-    // texture cache learns is taken from this.
+    // The rule the texture's own data proves -- its hash, or the target it is a proven low of -- never a look-alike's
+    // and never a pipe alias: what the texture cache learns is taken from this.
     uint32_t ProvenRuleFor(uint32_t hash);
     // The mod target `hash` is a lower mip or (A13) a look-alike of, from the texture cache, else 0.
     uint32_t LodTargetOf(uint32_t hash);

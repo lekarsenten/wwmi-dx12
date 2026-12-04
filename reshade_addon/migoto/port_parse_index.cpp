@@ -38,6 +38,10 @@ bool OverrideHashKnown(uint64_t h)
     const auto* s = g_override_hashes.load(std::memory_order_acquire);
     return s && s->find(h) != s->end();
 }
+const void* OverrideHashesToken()
+{
+    return g_override_hashes.load(std::memory_order_acquire);
+}
 
 enum : uint8_t { kSkOther = 0, kSkLoaderCb, kSkMultiplierCb, kSkOffsets, kSkScale };
 
@@ -427,7 +431,7 @@ bool LinkShaderRegexGroup(uint64_t ini_hash, const wchar_t* ns, const wchar_t* g
     }
     found->link_command_lists_and_filter_index(ini_hash);
     RebuildOverrideHashes();
-    logger::write("SHADERREGEX-LINK %016llx -> [%ls] filter_index=%g: the add-on's own patch of this shader stands for "
+    logger::write("SHADERREGEX-LINK %016llx -> [%ls] filter_index=%g: the addon's own patch of this shader stands for "
                   "the group's regex match",
         (unsigned long long)ini_hash, name->c_str(),
         found->filter_index == FLT_MAX ? -1.0 : (double)found->filter_index);

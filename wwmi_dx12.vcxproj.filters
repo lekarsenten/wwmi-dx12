@@ -220,6 +220,9 @@
     <ClCompile Include="reshade_addon\textures\tex_dhash_table.cpp">
       <Filter>textures</Filter>
     </ClCompile>
+    <ClCompile Include="reshade_addon\textures\tex_dangling.cpp">
+      <Filter>textures</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\textures\tex_hooks.cpp">
       <Filter>textures</Filter>
     </ClCompile>
@@ -241,6 +244,9 @@
     <ClCompile Include="reshade_addon\textures\shipped_matches.cpp">
       <Filter>textures</Filter>
     </ClCompile>
+    <ClCompile Include="reshade_addon\textures\seed_retractions.cpp">
+      <Filter>textures</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\rabbitfx\pso_clone.cpp">
       <Filter>rabbitfx</Filter>
     </ClCompile>
@@ -257,6 +263,9 @@
       <Filter>rabbitfx</Filter>
     </ClCompile>
     <ClCompile Include="reshade_addon\rabbitfx\rfx_patch_srvs.cpp">
+      <Filter>rabbitfx</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\rabbitfx\decensor_cb.cpp">
       <Filter>rabbitfx</Filter>
     </ClCompile>
     <ClCompile Include="reshade_addon\rabbitfx\rfx_toggles.cpp">
@@ -281,6 +290,9 @@
       <Filter>instrumentation</Filter>
     </ClCompile>
     <ClCompile Include="reshade_addon\instrumentation\tex_timing.cpp">
+      <Filter>instrumentation</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\instrumentation\ab_test.cpp">
       <Filter>instrumentation</Filter>
     </ClCompile>
     <ClCompile Include="reshade_addon\instrumentation\gpu_timer.cpp">
@@ -436,6 +448,9 @@
     <ClCompile Include="reshade_addon\core\gpu_progress.cpp">
       <Filter>core</Filter>
     </ClCompile>
+    <ClCompile Include="reshade_addon\core\vram_ledger.cpp">
+      <Filter>core</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\core\log.cpp">
       <Filter>core</Filter>
     </ClCompile>
@@ -495,6 +510,9 @@
       <Filter>core</Filter>
     </ClInclude>
     <ClInclude Include="reshade_addon\core\gpu_progress.h">
+      <Filter>core</Filter>
+    </ClInclude>
+    <ClInclude Include="reshade_addon\core\vram_ledger.h">
       <Filter>core</Filter>
     </ClInclude>
     <ClInclude Include="reshade_addon\core\gpu_queue.h">

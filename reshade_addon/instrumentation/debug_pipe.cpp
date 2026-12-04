@@ -6,16 +6,21 @@
 #include "../migoto/dx12_bridge.h" // DumpDir
 #include "../draw/draw_parts.h" // SmallMeshReport
 #include "../draw/draw_sectex.h" // g_tex_draw_watch
+#include "../mods/ib_hash.h" // PoisonSmall
 #include "../mods/shader_alias.h" // ShaderAliasCommand
 #include "../mods/mod_set.h"
 #include "../hud/outline_hide.h"
 #include "opacity_watch.h"
+#include "diag_gate.h"
+#include "watchdogs.h"
 #include "../textures/tex_dhash_table.h"
 #include "../textures/tex_identity.h"
+#include "../textures/tex_budget.h"
 #include "../textures/tex_pipe_alias.h"
 #include "../textures/tex_ref_take.h"
 #include "../textures/tex_slot_log.h"
 #include "../core/log.h"
+#include "../core/utils.h"
 #include <windows.h>
 #include <sddl.h>
 #include <atomic>
@@ -57,24 +62,6 @@ struct Listener {
 };
 Listener g_listener;
 
-std::wstring Wide(const std::string& s)
-{
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-    std::wstring w(n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
-    return w;
-}
-
-std::string Narrow(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-    std::string s(n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
 std::vector<std::string> Words(const std::string& line)
 {
     std::istringstream in(line);
@@ -100,13 +87,15 @@ std::string Num(float v)
 
 const char* const kHelp =
     "ping                 the frame number\n"
-    "log <text>           a PIPE line in the add-on log\n"
+    "log <text>           a PIPE line in the addon log\n"
     "get <variable>       an ini variable, e.g. get $\\RabbitFX\\menu\n"
     "set <variable> <n>   writes it\n"
     "run <section>        runs a section by its full name, as a key would\n"
     "shaders              every cached shader: stage, hash, bytes\n"
     "shader <hash>        writes that shader's bytecode to the dump folder\n"
     "smallmesh [count]    small draws seen by the mesh-hash check, with their hash; count filters by index count\n"
+    "smallpoison <vb0>    makes the hash kept for that small mesh's vertex buffer address wrong and unconfirmed: its "
+    "re-hash 30 frames later must put the right one back (SMALLHASH-CHANGED)\n"
     "texdraws <texhash>   watches draws, indexed or not, for that texture at ps-t0..t8 (earlier finds cleared)\n"
     "texdraws all         every draw's ps-t0..t8 textures, for about two frames\n"
     "texdraws [off]       what was found: ps, vs, register, texture; off stops watching\n"
@@ -115,6 +104,8 @@ const char* const kHelp =
     "texrefs              what the last take did; the named textures too flat or of a size signatures skip\n"
     "dhash <texhash>      each loaded texture with that hash: the dHash kept per mip size (A23), linear / sRGB view\n"
     "texsave <texhash>    the loaded texture with that hash, mip 0, as a .dds in the dump folder's pipe\\, drawn or not\n"
+    "texmem               every loaded mod texture by mod: allocated MiB, unseen over 60 s, never drawn\n"
+    "texmem <mod>         the same, then each texture of the mods whose name contains <mod>\n"
     "texalias             every game texture hash taken as a mod target from the pipe\n"
     "texalias <game> <rule>  a game texture with that hash swaps as that mod target; texalias <game> off removes it\n"
     "alias                every DX12 -> DX11 shader-hash alias [ShaderOverride] sections see\n"
@@ -129,7 +120,9 @@ const char* const kHelp =
     "fixed opacity as read from the game's material CB (needs A2 debug and A4 decensor); unmodded skinned draws are "
     "mod -1 with their index count as the component\n"
     "outline              A6: outline pixel shaders found, vertex shaders patched or not and why, stand-ins built, "
-    "binds with and without one, game draws dropped\n";
+    "binds with and without one, game draws dropped\n"
+    "probes [frames]      arms the one-shot log probes (as J1 does) for that many frames (1200); probes off\n"
+    "removedevice         removes the D3D12 device on purpose: the game ends, the log gets the removal report\n";
 
 std::string ListShaders()
 {
@@ -160,11 +153,11 @@ std::string DumpShader(const std::string& text)
     swprintf_s(path, L"%s\\shader_%S_%016llx.bin", dir.c_str(), stage.c_str(), (unsigned long long)hash);
     FILE* f = nullptr;
     _wfopen_s(&f, path, L"wb");
-    if (!f) return "ERR cannot write " + Narrow(path);
+    if (!f) return "ERR cannot write " + Utf8(path);
     const size_t wrote = std::fwrite(code.data(), 1, code.size(), f);
     std::fclose(f);
     logger::write("PIPE: shader %s %016llx -> %zu bytes -> %S", stage.c_str(), (unsigned long long)hash, wrote, path);
-    return Narrow(path) + " (" + std::to_string(wrote) + " bytes)";
+    return Utf8(path) + " (" + std::to_string(wrote) + " bytes)";
 }
 
 std::string DHashCommand(const std::string& arg)
@@ -191,6 +184,22 @@ std::string DHashCommand(const std::string& arg)
         out += "\n";
     }
     return out + std::to_string(res.size()) + " loaded texture(s) with hash " + arg;
+}
+
+std::string ProbesCommand(const std::string& arg)
+{
+    if (arg == "off") {
+        g_probe_until.store(0, std::memory_order_relaxed);
+        logger::write("PIPE: probes off at f=%u", g_frame_id);
+        return "probes off";
+    }
+    char* end = nullptr;
+    const unsigned long frames = arg.empty() ? 1200ul : std::strtoul(arg.c_str(), &end, 10);
+    if (!arg.empty() && (!end || *end || !frames)) return "ERR not a frame count: " + arg;
+    const uint32_t from = g_frame_id;
+    ProbeArm((uint32_t)frames);
+    logger::write("PIPE: probes armed f=%u..%u", from, from + (uint32_t)frames);
+    return "probes armed f=" + std::to_string(from) + ".." + std::to_string(from + (uint32_t)frames);
 }
 
 std::string Execute(const std::string& line)
@@ -227,20 +236,29 @@ std::string Execute(const std::string& line)
         return PortApi::RunSectionThenPost(section.c_str(), nullptr) ? "ran " + w[1] : "ERR " + w[1] + " did not run";
     }
     if (c == "dhash" && w.size() == 2) return DHashCommand(w[1]);
+    if (c == "probes" && w.size() <= 2) return ProbesCommand(w.size() == 2 ? w[1] : std::string());
     if (c == "shaders" && w.size() == 1) return ListShaders();
     if (c == "outline" && w.size() == 1) return g_outline_hide.Report();
     if (c == "shader" && w.size() == 2) return DumpShader(w[1]);
     if (c == "smallmesh" && w.size() <= 2)
         return SmallMeshReport(w.size() == 2 ? (uint32_t)std::strtoul(w[1].c_str(), nullptr, 10) : 0u);
+    if (c == "smallpoison" && w.size() == 2) {
+        char* end = nullptr;
+        const uint64_t va = std::strtoull(w[1].c_str(), &end, 16);
+        if (!end || *end || !va) return "ERR not a vertex buffer address: " + w[1];
+        return IbHash::PoisonSmall(va);
+    }
     if (c == "texdraws" && w.size() <= 2)
         return g_tex_draw_watch.Command(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "texrefs" && w.size() <= 2)
         return g_tex_ref_take.Command(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "texsave" && w.size() == 2) return g_tex_ref_take.Save((uint32_t)std::strtoul(w[1].c_str(), nullptr, 16));
+    if (c == "texmem" && w.size() <= 2) return TexMemListing(w.size() == 2 ? w[1] : std::string());
     if (c == "texalias" && w.size() <= 3)
         return g_tex_pipe_alias.Command(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "alias" && w.size() <= 3) return ShaderAliasCommand(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "cbrows" && w.size() <= 5) return g_cb_rows.Command(std::vector<std::string>(w.begin() + 1, w.end()));
+    if (c == "removedevice" && w.size() == 1) return g_watchdogs.RemoveForTest();
     if (c == "opacity" && w.size() <= 2)
         return g_opacity_watch.Command(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "ovrpicks" && w.size() <= 2)
@@ -389,8 +407,16 @@ void Serve()
 
 namespace DebugPipe {
 
+std::atomic<bool> g_listening{ false };
+
+bool Listening()
+{
+    return g_listening.load(std::memory_order_relaxed);
+}
+
 void SetListening(bool on)
 {
+    g_listening.store(on, std::memory_order_relaxed);
     if (on == g_listener.thread.joinable()) return;
     if (on) {
         g_listener.stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);

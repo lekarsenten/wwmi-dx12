@@ -381,6 +381,7 @@ uint64_t TexEncoder::SubmitBands(ID3D12Device* dev, ID3D12CommandQueue* queue)
                     s.scratch.Reset();
                 if (s.scratch) {
                     DevName(s.scratch.Get(), L"wwmi encode scratch");
+                    VramLedger::Track(s.scratch.Get(), VramKind::Other);
                     s.blocks = MakeBuffer(dev, D3D12_HEAP_TYPE_DEFAULT, (UINT64)pitch * (s.rows / scale),
                         D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
                 }

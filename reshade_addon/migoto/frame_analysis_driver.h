@@ -13,6 +13,8 @@ void FrameAnalysisArm(int frames, bool char_only, bool log_only);
 
 // Should this GAME draw be dumped? Our injected draws are always dumped, in both modes.
 bool FrameAnalysisWantGameDraw(bool claimed, bool char_band);
+// Should this GAME dispatch be dumped? A character dump takes those that read or write character data.
+bool FrameAnalysisWantGameDispatch(bool char_data);
 bool FrameAnalysisArmed();
 const wchar_t* FrameAnalysisFolder();
 

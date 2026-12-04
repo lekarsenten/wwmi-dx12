@@ -6,6 +6,7 @@
 
 namespace DebugPipe {
 WWMI_DEBUG_FN void SetListening(bool on) WWMI_DEBUG_BODY();
+WWMI_DEBUG_FN bool Listening() WWMI_DEBUG_BODY(return false;); // any thread: K7 is on, a command may ask
 WWMI_DEBUG_FN void RunQueued() WWMI_DEBUG_BODY(); // present thread
 WWMI_DEBUG_FN void Shutdown() WWMI_DEBUG_BODY(); // add-on unload: no thread outlives the DLL
 }

@@ -143,12 +143,14 @@ exit /b 0</Command>
     <ClCompile Include="reshade_addon\textures\tex_look_ssim.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_look_index.cpp" />
     <ClCompile Include="reshade_addon\textures\shipped_matches.cpp" />
+    <ClCompile Include="reshade_addon\textures\seed_retractions.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\pso_clone.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\pso_variant.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\rfx_patch.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\rfx_patched_ps.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\rfx_shadow_heap.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\rfx_patch_srvs.cpp" />
+    <ClCompile Include="reshade_addon\rabbitfx\decensor_cb.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\rfx_toggles.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_defer.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_replace.cpp" />
@@ -189,6 +191,8 @@ exit /b 0</Command>
     <ClCompile Include="reshade_addon\instrumentation\shader_capture.cpp" />
     <ClCompile Include="reshade_addon\instrumentation\debug_pipe.cpp" />
     <ClCompile Include="reshade_addon\instrumentation\opacity_watch.cpp" />
+    <ClCompile Include="reshade_addon\instrumentation\ab_test.cpp" />
+    <ClCompile Include="reshade_addon\textures\tex_dangling.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_ref_take.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_pipe_alias.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_slot_log.cpp" />
@@ -214,6 +218,7 @@ exit /b 0</Command>
     <ClCompile Include="reshade_addon\textures\mod_texture_store.cpp" />
     <ClCompile Include="reshade_addon\core\dxil_cb.cpp" />
     <ClCompile Include="reshade_addon\core\gpu_progress.cpp" />
+    <ClCompile Include="reshade_addon\core\vram_ledger.cpp" />
     <ClCompile Include="reshade_addon\core\log.cpp" />
   </ItemGroup>
   <ItemGroup Label="Headers">
@@ -237,6 +242,7 @@ exit /b 0</Command>
     <ClInclude Include="reshade_addon\core\dxil_cb.h" />
     <ClInclude Include="reshade_addon\core\fnv.h" />
     <ClInclude Include="reshade_addon\core\gpu_progress.h" />
+    <ClInclude Include="reshade_addon\core\vram_ledger.h" />
     <ClInclude Include="reshade_addon\core\gpu_queue.h" />
     <ClInclude Include="reshade_addon\core\log.h" />
     <ClInclude Include="reshade_addon\textures\mod_texture_store.h" />
@@ -313,6 +319,7 @@ string[] rfxFiles =
     @"reshade_addon\rabbitfx\rfx_dxil.cpp",
     @"reshade_addon\rabbitfx\rfx_dxil.h",
     @"reshade_addon\rfx_glow_ir.inc",
+    @"reshade_addon\rfx_matcap_ir.inc",
     @"reshade_addon\rabbitfx\rfx_patch.h",
     @"reshade_addon\rabbitfx\rfx_patch.cpp",
 };

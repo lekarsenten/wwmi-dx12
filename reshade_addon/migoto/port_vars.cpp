@@ -144,6 +144,14 @@ bool VarSlotHolds(const float* slot, unsigned gen, float value)
     return gen == live_gen && memcmp(&held, &value, sizeof value) == 0;
 }
 
+float VarSlotOr(const float* slot, unsigned gen, const wchar_t* ns, const wchar_t* name, float def)
+{
+    if (!g_loaded) return def;
+    std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
+    if (slot && gen == g_generation) return *slot;
+    return GetVarNs(ns, name, def);
+}
+
 ID3D12Resource* FindCustomResource(const wchar_t* fq_name)
 {
     std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
@@ -359,6 +367,18 @@ bool PublishDeferredTexture(const wchar_t* fq_name, ID3D11Resource* res)
     g_deferred_pending.erase(&r);
     MigotoPort::g_selection_watch.BumpInputs();
     return true;
+}
+
+void DeferredTextureFailed(const wchar_t* fq_name, unsigned gen)
+{
+    std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
+    if (!g_loaded || !fq_name || gen != g_generation) return;
+    auto it = customResources.find(fq_name);
+    if (it == customResources.end() || it->second.resource || it->second.view) return;
+    auto pending = g_deferred_pending.find(&it->second);
+    if (pending == g_deferred_pending.end() || pending->second != gen) return;
+    g_deferred_pending.erase(pending);
+    MigotoPort::g_selection_watch.BumpInputs();
 }
 
 // This ini load's .dds [Resource]s, under the engine lock.

@@ -12,7 +12,11 @@
 #include "../migoto/dx12_bridge.h" // kResStateUnknown
 #include "../core/log.h"
 #include "../core/d3d12_barrier.h"
+#include "../core/frame_clock.h"
+#include <algorithm>
+#include <cstdio>
 #include <map>
+#include <memory>
 #include <wrl.h>
 #include <vector>
 #include <mutex>
@@ -45,6 +49,7 @@ struct Job {
     uint32_t vb_off;
     uint32_t vb_stride;
     uint64_t vb_va;
+    bool small_mesh = false;
 };
 std::vector<Job> g_pending;
 std::vector<Job> g_small_pending; // LookupSmall's jobs: recorded when g_pending is empty
@@ -52,20 +57,100 @@ std::unordered_set<uint64_t> g_small_queued; // their vb_va
 struct Cached {
     uint32_t hash;
     uint32_t ib_bytes; // the index extent the hash was taken over
+    uint32_t recheck_frame = 0; // a small mesh's take still unconfirmed: hashed again from this frame
+    uint32_t changes = 0; // how often the takes of this small mesh disagreed in a row
+    bool small_mesh = false;
 };
 std::map<uint64_t, Cached> g_cache;
-std::atomic<uint32_t> g_cache_gen{ 1 };
+// A memo entry stands while the generation of its address's bucket is the one it was taken under: a change to one
+// cached mesh resets the memos of the meshes in its bucket only.
+constexpr size_t kGenBuckets = 4096;
+std::atomic<uint32_t> g_bucket_gen[kGenBuckets] = {};
+
+std::atomic<uint32_t>& GenOf(uint64_t vb_va)
+{
+    return g_bucket_gen[((vb_va >> 8) ^ (vb_va >> 20) ^ (vb_va >> 32)) & (kGenBuckets - 1)];
+}
+enum MemoWait : uint8_t { kWaitNone, kWaitLookup, kWaitSmall };
 struct LookupMemo {
     uint64_t vb_va;
     uint32_t hash;
     uint32_t ib_bytes;
     uint32_t gen;
+    uint32_t recheck_frame;
+    uint32_t frame; // a waiting entry stands for this frame only
+    MemoWait wait; // the hash is queued or in flight: the answer meanwhile, as that lookup gave it
 };
-thread_local LookupMemo t_memo[1024] = {};
+constexpr uint32_t kSmallRecheckFrames = 30;
+constexpr uint32_t kSmallRecheckDoublings = 7;
+
+bool RecheckDue(uint32_t recheck_frame)
+{
+    return recheck_frame && g_frame_id >= recheck_frame;
+}
+constexpr size_t kMemoSlots = 4096;
+thread_local std::unique_ptr<LookupMemo[]> t_memo;
+
+LookupMemo& MemoFor(uint64_t vb_va)
+{
+    if (!t_memo) t_memo = std::make_unique<LookupMemo[]>(kMemoSlots);
+    return t_memo[(size_t)(((vb_va >> 8) * 0x9E3779B97F4A7C15ull) >> 52)];
+}
+
+bool MemoStands(const LookupMemo& m, uint64_t vb_va, uint32_t gen, MemoWait wait)
+{
+    if (m.vb_va != vb_va || m.gen != gen) return false;
+    return m.wait == kWaitNone || (m.wait == wait && m.frame == g_frame_id);
+}
+
+void MemoWaiting(LookupMemo& m, uint64_t vb_va, uint32_t meanwhile, uint32_t ib_bytes, uint32_t gen, MemoWait wait)
+{
+    m = LookupMemo{ vb_va, meanwhile, ib_bytes, gen, 0, g_frame_id, wait };
+}
+enum BumpCause { kBumpChanged, kBumpRecheck, kBumpFreed, kBumpCauses };
+#ifdef WWMI_DEBUG
+enum MissCause { kMissEmpty, kMissOtherMesh, kMissStale, kMissWider, kMissRecheck, kMissUncached, kMissCauses };
+std::atomic<uint32_t> g_rate_misses[kMissCauses] = {};
+std::atomic<uint32_t> g_rate_bumps[kBumpCauses] = {};
+#endif
+
+void BumpGen(uint64_t vb_va, BumpCause cause)
+{
+    GenOf(vb_va).fetch_add(1, std::memory_order_acq_rel);
+#ifdef WWMI_DEBUG
+    g_rate_bumps[cause].fetch_add(1, std::memory_order_relaxed);
+#else
+    (void)cause;
+#endif
+}
+
+#ifdef WWMI_DEBUG
+MissCause MemoMiss(const LookupMemo& m, uint64_t vb_va, uint32_t gen, MissCause last)
+{
+    if (m.vb_va != vb_va) return m.vb_va ? kMissOtherMesh : kMissEmpty;
+    return m.gen != gen ? kMissStale : last;
+}
+
+void NoteMiss(MissCause memo, bool cached)
+{
+    g_rate_misses[cached ? memo : kMissUncached].fetch_add(1, std::memory_order_relaxed);
+}
+#endif
+
+bool MemoGoesStale(const Cached& was, const Cached& now)
+{
+    if (was.hash != now.hash || now.ib_bytes < was.ib_bytes) return true;
+    return now.recheck_frame && (!was.recheck_frame || now.recheck_frame < was.recheck_frame);
+}
 
 void StoreLocked(uint64_t vb_va, const Cached& c)
 {
-    if (!g_cache.insert_or_assign(vb_va, c).second) g_cache_gen.fetch_add(1, std::memory_order_acq_rel);
+    const auto [it, fresh] = g_cache.try_emplace(vb_va, c);
+    if (fresh) return;
+    const Cached was = it->second;
+    it->second = c;
+    if (!MemoGoesStale(was, c)) return;
+    BumpGen(vb_va, was.hash != c.hash || c.ib_bytes < was.ib_bytes ? kBumpChanged : kBumpRecheck);
 }
 // one hash in flight at a time (NON-BLOCKING: dispatch, read the result a later present -- never stall).
 bool g_inflight = false;
@@ -90,9 +175,38 @@ double QpcMs(const LARGE_INTEGER& a, const LARGE_INTEGER& b)
     return (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)fq.QuadPart;
 }
 
-// THE SHADER'S OUTPUT: a header and one (crc, bytes) per thread. See IbVbHash.hlsl.
+// THE SHADER'S OUTPUT: a header and one (crc, bytes) per thread of the slice pass. See IbVbHash.hlsl.
 static constexpr uint32_t kThreads = 1024;
-static constexpr uint32_t kOutBytes = 8 + kThreads * 8;
+static constexpr uint64_t kSlice = 4096;
+
+uint32_t SliceGroups(uint64_t vb_extent)
+{
+    const uint64_t bytes = (std::min)(vb_extent, (uint64_t)0xFFFFFFFFu);
+    const uint64_t per_group = kThreads * kSlice;
+    return (uint32_t)(std::max)((bytes + per_group - 1) / per_group, (uint64_t)1);
+}
+
+uint64_t OutBytes(uint32_t slices)
+{
+    return 8 + (uint64_t)slices * 8;
+}
+
+uint64_t g_out_bytes = 0;
+uint32_t g_inflight_slices = 0;
+
+bool EnsureOut(ID3D12Device* dev, uint64_t bytes)
+{
+    if (bytes <= g_out_bytes) return true;
+    ComPtr<ID3D12Resource> out = WwmiMakeBuffer(dev, bytes, D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    ComPtr<ID3D12Resource> rb =
+        WwmiMakeBuffer(dev, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!out || !rb) return false;
+    g_out = out;
+    g_rb = rb;
+    g_out_bytes = bytes;
+    return true;
+}
 
 uint32_t gf2_times(const uint32_t* mat, uint32_t vec)
 {
@@ -164,7 +278,7 @@ bool Init(ID3D12Device* dev)
     D3D12_ROOT_PARAMETER rp[4] = {};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rp[0].Constants.ShaderRegister = 0;
-    rp[0].Constants.Num32BitValues = 4;
+    rp[0].Constants.Num32BitValues = 5;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     rp[1].Descriptor.ShaderRegister = 0; // t0 = IB
     rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -200,12 +314,7 @@ bool Init(ID3D12Device* dev)
         g_failed = true;
         return false;
     }
-    g_out = WwmiMakeBuffer(dev, 16384, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    g_rb =
-        WwmiMakeBuffer(dev, 16384, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-    static_assert(kOutBytes <= 16384, "IbHash: the slice table must fit the readback");
-    if (!g_out || !g_rb) {
+    if (!EnsureOut(dev, OutBytes(kThreads))) {
         g_failed = true;
         return false;
     }
@@ -221,26 +330,40 @@ uint32_t Lookup(ID3D12Resource* ib_res, uint32_t ib_off, uint32_t ib_bytes, uint
     if (!ib_res || !vb_res || !ib_bytes || !idx_size || !vb_stride) return 0;
     if (!Init(g_addon.d3d12_device)) return 0;
     uint64_t vb_va = vb_res->GetGPUVirtualAddress() + vb_off; // UNIQUE per char (pooled VBs)
-    LookupMemo& m = t_memo[((vb_va >> 8) ^ (vb_va >> 20)) & 1023];
-    const uint32_t gen = g_cache_gen.load(std::memory_order_acquire);
-    if (m.vb_va == vb_va && m.gen == gen && !(grow && m.hash && ib_bytes > m.ib_bytes)) return m.hash;
+    LookupMemo& m = MemoFor(vb_va);
+    const uint32_t gen = GenOf(vb_va).load(std::memory_order_acquire);
+    if (MemoStands(m, vb_va, gen, kWaitLookup) && !(grow && (m.hash || m.wait) && ib_bytes > m.ib_bytes))
+        return m.hash;
+#ifdef WWMI_DEBUG
+    const MissCause memo_miss = MemoMiss(m, vb_va, gen, kMissWider);
+#endif
     uint32_t meanwhile = 0;
     {
         std::shared_lock l(g_mtx); // the hot path: a cached hash, read in parallel
         auto it = g_cache.find(vb_va);
+#ifdef WWMI_DEBUG
+        NoteMiss(memo_miss, it != g_cache.end());
+#endif
         const bool further = grow && it != g_cache.end() && it->second.hash && ib_bytes > it->second.ib_bytes;
         if (it != g_cache.end() && !further) {
-            m = LookupMemo{ vb_va, it->second.hash, it->second.ib_bytes, gen };
+            m = LookupMemo{ vb_va, it->second.hash, it->second.ib_bytes, gen, it->second.recheck_frame, 0, kWaitNone };
             return it->second.hash;
         }
         meanwhile = further ? it->second.hash : 0;
-        if (g_inflight && g_inflight_job.vb_va == vb_va) return meanwhile; // being computed
+        if (g_inflight && g_inflight_job.vb_va == vb_va) { // being computed
+            MemoWaiting(m, vb_va, meanwhile, ib_bytes, gen, kWaitLookup);
+            return meanwhile;
+        }
     }
     std::unique_lock l(g_mtx);
-    if (g_inflight && g_inflight_job.vb_va == vb_va) return meanwhile;
+    if (g_inflight && g_inflight_job.vb_va == vb_va) {
+        MemoWaiting(m, vb_va, meanwhile, ib_bytes, gen, kWaitLookup);
+        return meanwhile;
+    }
     for (auto& j : g_pending) {
         if (j.vb_va == vb_va) { // dedup pending; a queued job may still widen
             if (grow && ib_bytes > j.ib_bytes) j.ib_bytes = ib_bytes;
+            MemoWaiting(m, vb_va, meanwhile, ib_bytes, gen, kWaitLookup);
             return meanwhile;
         }
     }
@@ -249,6 +372,7 @@ uint32_t Lookup(ID3D12Resource* ib_res, uint32_t ib_off, uint32_t ib_bytes, uint
         vb_res->AddRef();
         g_pending.push_back({ ib_res, vb_res, ib_off, ib_bytes, idx_size, vb_off, vb_stride, vb_va });
     }
+    MemoWaiting(m, vb_va, meanwhile, ib_bytes, gen, kWaitLookup);
     return meanwhile;
 }
 
@@ -258,35 +382,75 @@ uint32_t LookupSmall(ID3D12Resource* ib_res, uint32_t ib_off, uint32_t ib_bytes,
     if (!ib_res || !vb_res || !ib_bytes || !idx_size || !vb_stride) return 0;
     if (!Init(g_addon.d3d12_device)) return 0;
     const uint64_t vb_va = vb_res->GetGPUVirtualAddress() + vb_off;
-    LookupMemo& m = t_memo[((vb_va >> 8) ^ (vb_va >> 20)) & 1023];
-    const uint32_t gen = g_cache_gen.load(std::memory_order_acquire);
-    if (m.vb_va == vb_va && m.gen == gen) return m.hash;
+    LookupMemo& m = MemoFor(vb_va);
+    const uint32_t gen = GenOf(vb_va).load(std::memory_order_acquire);
+    if (MemoStands(m, vb_va, gen, kWaitSmall) && (m.wait || !RecheckDue(m.recheck_frame))) return m.hash;
+#ifdef WWMI_DEBUG
+    const MissCause memo_miss = MemoMiss(m, vb_va, gen, kMissRecheck);
+#endif
+    uint32_t kept = 0;
     {
         std::shared_lock l(g_mtx);
+        const bool busy = (g_inflight && g_inflight_job.vb_va == vb_va) || g_small_queued.count(vb_va);
         auto it = g_cache.find(vb_va);
+#ifdef WWMI_DEBUG
+        NoteMiss(memo_miss, it != g_cache.end());
+#endif
         if (it != g_cache.end()) {
-            m = LookupMemo{ vb_va, it->second.hash, it->second.ib_bytes, gen };
-            return it->second.hash;
+            if (busy && RecheckDue(it->second.recheck_frame)) {
+                MemoWaiting(m, vb_va, it->second.hash, ib_bytes, gen, kWaitSmall);
+                return it->second.hash;
+            }
+            m = LookupMemo{ vb_va, it->second.hash, it->second.ib_bytes, gen, it->second.recheck_frame, 0, kWaitNone };
+            if (!RecheckDue(it->second.recheck_frame)) return it->second.hash;
+            kept = it->second.hash;
+        } else if (busy) {
+            MemoWaiting(m, vb_va, 0, ib_bytes, gen, kWaitSmall);
+            return 0;
         }
-        if ((g_inflight && g_inflight_job.vb_va == vb_va) || g_small_queued.count(vb_va)) return 0;
     }
     D3D12_HEAP_PROPERTIES hp = {};
     D3D12_HEAP_FLAGS hf = D3D12_HEAP_FLAG_NONE;
     const bool cpu_written = SUCCEEDED(vb_res->GetHeapProperties(&hp, &hf)) && hp.Type != D3D12_HEAP_TYPE_DEFAULT;
     std::unique_lock l(g_mtx);
-    if (g_cache.count(vb_va) || (g_inflight && g_inflight_job.vb_va == vb_va) || g_small_queued.count(vb_va)) return 0;
-    if (cpu_written) {
+    if ((g_inflight && g_inflight_job.vb_va == vb_va) || g_small_queued.count(vb_va)) {
+        MemoWaiting(m, vb_va, kept, ib_bytes, gen, kWaitSmall);
+        return kept;
+    }
+    auto it = g_cache.find(vb_va);
+    if (it != g_cache.end() && !RecheckDue(it->second.recheck_frame)) return it->second.hash;
+    if (it == g_cache.end() && cpu_written) {
         StoreLocked(vb_va, Cached{ 0, ib_bytes });
         return 0;
     }
+    MemoWaiting(m, vb_va, kept, ib_bytes, gen, kWaitSmall);
     for (const Job& j : g_pending)
-        if (j.vb_va == vb_va) return 0;
+        if (j.vb_va == vb_va) return kept;
     ib_res->AddRef();
     vb_res->AddRef();
-    g_small_pending.push_back({ ib_res, vb_res, ib_off, ib_bytes, idx_size, vb_off, vb_stride, vb_va });
+    g_small_pending.push_back({ ib_res, vb_res, ib_off, ib_bytes, idx_size, vb_off, vb_stride, vb_va, true });
     g_small_queued.insert(vb_va);
-    return 0;
+    return kept;
 }
+
+#ifdef WWMI_DEBUG
+std::string PoisonSmall(uint64_t vb_va)
+{
+    std::unique_lock l(g_mtx);
+    auto it = g_cache.find(vb_va);
+    if (it == g_cache.end() || !it->second.small_mesh) return "ERR no small-mesh hash kept for that address";
+    const uint32_t was = it->second.hash;
+    it->second.hash = ~was;
+    it->second.recheck_frame = g_frame_id + kSmallRecheckFrames;
+    it->second.changes = 0;
+    BumpGen(vb_va, kBumpChanged);
+    char out[160];
+    std::snprintf(out, sizeof out, "%llx: kept %08x, now %08x until its re-hash from frame %u",
+        (unsigned long long)vb_va, was, ~was, it->second.recheck_frame);
+    logger::write("PIPE: smallpoison %s", out);
+    return out;
+}
+#endif
 
 void ForgetRange(uint64_t va, uint64_t bytes)
 {
@@ -304,8 +468,10 @@ void ForgetRange(uint64_t va, uint64_t bytes)
     std::vector<Job> dropped;
     {
         std::unique_lock l(g_mtx);
-        g_cache.erase(g_cache.lower_bound(va), g_cache.lower_bound(va + bytes));
-        g_cache_gen.fetch_add(1, std::memory_order_acq_rel);
+        const auto first = g_cache.lower_bound(va);
+        const auto last = g_cache.lower_bound(va + bytes);
+        for (auto it = first; it != last; ++it) BumpGen(it->first, kBumpFreed);
+        g_cache.erase(first, last);
         if (g_inflight && g_inflight_job.vb_va >= va && g_inflight_job.vb_va < va + bytes) g_inflight_stale = true;
         for (size_t i = 0; i < g_pending.size();) {
             if (g_pending[i].vb_va >= va && g_pending[i].vb_va < va + bytes) {
@@ -337,7 +503,7 @@ void DrainQueue()
         if (g_recorded || !g_fence || g_fence->GetCompletedValue() < g_inflight_fv)
             return; // still computing -- check next present
         void* p = nullptr;
-        D3D12_RANGE rr = { 0, kOutBytes };
+        D3D12_RANGE rr = { 0, (SIZE_T)OutBytes(g_inflight_slices) };
         uint32_t data_crc = 0;
         uint32_t vbBytes = 0;
         if (SUCCEEDED(g_rb->Map(0, &rr, &p)) && p) {
@@ -345,7 +511,8 @@ void DrainQueue()
             vbBytes = o[0]; // clamped to the view by the shader
             data_crc = o[2];
             CombineOp combine;
-            for (uint32_t k = 1; k < kThreads; ++k) data_crc = combine(data_crc, o[2 + k * 2], o[3 + k * 2]);
+            for (uint32_t k = 1; k < g_inflight_slices; ++k)
+                data_crc = combine(data_crc, o[2 + k * 2], o[3 + k * 2]);
             D3D12_RANGE w = { 0, 0 };
             g_rb->Unmap(0, &w);
         }
@@ -374,10 +541,28 @@ void DrainQueue()
                     (unsigned long long)ij.vb_va);
             if (!g_rate_t0.QuadPart) g_rate_t0 = t1;
             if (QpcMs(g_rate_t0, t1) >= 10000.0) {
+                char memo[384] = "";
+#ifdef WWMI_DEBUG
+                uint32_t miss[kMissCauses];
+                uint32_t misses = 0;
+                for (int i = 0; i < kMissCauses; ++i) {
+                    miss[i] = g_rate_misses[i].exchange(0, std::memory_order_relaxed);
+                    misses += miss[i];
+                }
+                std::snprintf(memo, sizeof memo,
+                    "; %u lookups past the per-thread memo (%u first on the thread, %u another mesh in the slot, %u "
+                    "stale, %u a wider extent, %u a small mesh's recheck due, %u not hashed yet); bucket resets: %u by "
+                    "a changed hash, %u by a small mesh's recheck, %u by a freed buffer",
+                    misses, miss[kMissEmpty], miss[kMissOtherMesh], miss[kMissStale], miss[kMissWider],
+                    miss[kMissRecheck], miss[kMissUncached],
+                    g_rate_bumps[kBumpChanged].exchange(0, std::memory_order_relaxed),
+                    g_rate_bumps[kBumpRecheck].exchange(0, std::memory_order_relaxed),
+                    g_rate_bumps[kBumpFreed].exchange(0, std::memory_order_relaxed));
+#endif
                 logger::write(
-                    "IBHASH-RATE last %.0f s: %u hashes, %llu VB bytes, slowest %.1f ms, %u slow (>=100 ms or >=1 MB)",
+                    "IBHASH-RATE last %.0f s: %u hashes, %llu VB bytes, slowest %.1f ms, %u slow (>=100 ms or >=1 MB)%s",
                     QpcMs(g_rate_t0, t1) / 1000.0, g_rate_jobs, (unsigned long long)g_rate_bytes, g_rate_max_ms,
-                    g_rate_slow);
+                    g_rate_slow, memo);
                 g_rate_t0 = t1;
                 g_rate_jobs = 0;
                 g_rate_slow = 0;
@@ -389,16 +574,44 @@ void DrainQueue()
             (unsigned long long)g_inflight_job.vb_va, g_inflight_job.ib_bytes, g_inflight_job.idx_size,
             g_inflight_job.vb_stride, vbBytes, data_crc, full);
         Job done;
+#ifdef WWMI_DEBUG
+        bool changed = false;
+        uint32_t replaced = 0;
+        uint32_t retry_in = 0;
+#endif
         {
             std::unique_lock l(g_mtx);
-            if (vbBytes && !g_inflight_stale) {
-                StoreLocked(g_inflight_job.vb_va,
-                    Cached{ full, g_inflight_job.ib_bytes }); // 0 bytes: not run, the next draw requeues
+            if (vbBytes && !g_inflight_stale) { // 0 bytes: not run, the next draw requeues
+                Cached c{ full, g_inflight_job.ib_bytes };
+                c.small_mesh = g_inflight_job.small_mesh;
+                if (c.small_mesh) {
+                    const auto it = g_cache.find(g_inflight_job.vb_va);
+                    const bool earlier = it != g_cache.end() && it->second.recheck_frame;
+                    if (!earlier || it->second.hash != full) {
+                        c.changes = earlier ? it->second.changes + 1 : 0;
+                        c.recheck_frame =
+                            g_frame_id + (kSmallRecheckFrames << (std::min)(c.changes, kSmallRecheckDoublings));
+#ifdef WWMI_DEBUG
+                        if (earlier) {
+                            changed = true;
+                            replaced = it->second.hash;
+                            retry_in = c.recheck_frame - g_frame_id;
+                        }
+#endif
+                    }
+                }
+                StoreLocked(g_inflight_job.vb_va, c);
             }
             done = g_inflight_job;
             g_inflight = false;
             g_inflight_stale = false;
         }
+#ifdef WWMI_DEBUG
+        if (changed)
+            logger::write("SMALLHASH-CHANGED vb_va=%llx: %08x taken again as %08x; kept unconfirmed, re-hashed in %u "
+                          "frames",
+                (unsigned long long)done.vb_va, replaced, full, retry_in);
+#endif
         done.ib->Release();
         done.vb->Release();
     }
@@ -455,6 +668,20 @@ bool Record(ID3D12GraphicsCommandList* cl)
         j.vb->Release();
         return false;
     }
+    const uint64_t vb_ext = vbW - j.vb_off; // the view's extent: the shader clamps to it
+    const uint32_t groups = SliceGroups(vb_ext);
+    if (!EnsureOut(g_addon.d3d12_device, OutBytes(groups * kThreads))) {
+        logger::report("IBHASH: no room for the slice table of a %llu B vertex buffer view -- not hashed now, "
+                       "asked again at its next draw",
+            (unsigned long long)vb_ext);
+        {
+            std::unique_lock l(g_mtx);
+            g_small_queued.erase(j.vb_va);
+        }
+        j.ib->Release();
+        j.vb->Release();
+        return false;
+    }
     const D3D12_RESOURCE_STATES ib_st = SrvStateOf(j.ib);
     const D3D12_RESOURCE_STATES vb_st = SrvStateOf(j.vb);
     const bool ib_tr =
@@ -465,24 +692,31 @@ bool Record(ID3D12GraphicsCommandList* cl)
     if (vb_tr) TransitionBarrier(cl, j.vb, vb_st, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     cl->SetPipelineState(g_pso.Get());
     cl->SetComputeRootSignature(g_rs.Get());
-    const uint64_t vb_ext = vbW - j.vb_off; // the view's extent: the shader clamps to it
-    uint32_t consts[4] = { j.ib_bytes, j.idx_size, j.vb_stride,
-        vb_ext > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)vb_ext };
-    cl->SetComputeRoot32BitConstants(0, 4, consts, 0);
+    uint32_t consts[5] = { j.ib_bytes, j.idx_size, j.vb_stride,
+        vb_ext > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)vb_ext, 0u };
+    cl->SetComputeRoot32BitConstants(0, 5, consts, 0);
     cl->SetComputeRootShaderResourceView(1, j.ib->GetGPUVirtualAddress() + j.ib_off); // t0 IB
     cl->SetComputeRootShaderResourceView(2, j.vb->GetGPUVirtualAddress() + j.vb_off); // t1 VB
     cl->SetComputeRootUnorderedAccessView(3, g_out->GetGPUVirtualAddress());
     const int gt = g_gpu_timer.Begin(cl, GT_IbHash);
     void* const hp = HotPath::GpuBracketBegin(cl, GT_IbHash);
     cl->Dispatch(1, 1, 1);
+    D3D12_RESOURCE_BARRIER header{};
+    header.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    header.UAV.pResource = g_out.Get();
+    cl->ResourceBarrier(1, &header);
+    cl->SetComputeRoot32BitConstant(0, 1u, 4);
+    cl->Dispatch(groups, 1, 1);
     HotPath::GpuBracketEnd(cl, hp);
     g_gpu_timer.End(cl, gt);
     if (ib_tr) TransitionBarrier(cl, j.ib, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, ib_st);
     if (vb_tr) TransitionBarrier(cl, j.vb, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, vb_st);
+    const uint64_t out_bytes = OutBytes(groups * kThreads);
     CopyAsSource(cl, g_out.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-        [&] { cl->CopyBufferRegion(g_rb.Get(), 0, g_out.Get(), 0, kOutBytes); });
+        [&] { cl->CopyBufferRegion(g_rb.Get(), 0, g_out.Get(), 0, out_bytes); });
     QueryPerformanceCounter(&g_inflight_t0);
-    g_inflight_ext = vbW - j.vb_off;
+    g_inflight_ext = vb_ext;
+    g_inflight_slices = groups * kThreads;
     {
         std::unique_lock l(g_mtx); // the fence comes with Submitted
         g_inflight = true;

@@ -317,6 +317,7 @@ void OutlineHide::Run()
             known = v != verdicts_.end();
             if (known) outline = v->second;
         }
+        FollowWorkerPriority();
         if (job.dev) {
             BuildStandIn(job);
             continue;

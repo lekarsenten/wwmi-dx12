@@ -6,6 +6,7 @@
 #include "../draw/draw_toggles.h"
 #include "../hooks/command_list_registry.h"
 #include "../migoto/dx12_context_impl.h"
+#include "../textures/mod_texture_store.h"
 #include "../textures/tex_defer.h"
 #include <chrono>
 #include <intrin.h>
@@ -95,6 +96,7 @@ void BuildModSet(void*)
     const uint64_t stamp = GpuStamp();
     if (ModSet* const old = g_mod_sets.Publish(set, stamp)) old->retired_frame = g_frame_id;
     g_reload_gate.Published(stamp);
+    g_mod_textures.ReloadMatches();
 }
 
 ReloadGate g_reload_gate;

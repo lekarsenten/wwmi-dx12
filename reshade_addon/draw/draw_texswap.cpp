@@ -24,6 +24,7 @@
 #include "../instrumentation/diag_arms.h"
 #include "../addon/addon.h"
 #include "../mods/mod_set.h"
+#include "../textures/tex_dangling.h"
 
 using namespace reshade::api;
 
@@ -154,6 +155,7 @@ void StampClaimedTextures(DrawContext& ctx)
         uint32_t scan_len[64];
         g_layouts.TexScanLens(g_command_lists.GfxLayout(cmd_list), scan_len);
         const ReadSlots& rs = DrawReadSlots(cmd_list);
+        TexSelector::Gens sel_gens = TexSelector::CurrentGens();
         _th_prep.End();
         int pr_res = 0;
         int pr_hash = 0;
@@ -186,7 +188,15 @@ void StampClaimedTextures(DrawContext& ctx)
                 ID3D12Resource* res = local_res[s];
                 if (!res) continue;
                 if (rs.known[p] && !rs.want[p].test(s)) continue;
-                const int sel = local_hash[s] ? g_tex_select.SelectIdxNs(local_hash[s], own_ns, own_ns_hash, 0) : -1;
+#ifdef WWMI_DEBUG
+                if (g_tex_dangling.Any()) {
+                    uint64_t dps = 0;
+                    cmd_list->get_private_data(s_iid_ps_hash, &dps);
+                    g_tex_dangling.Check(dc.mc->mod_id, dc.mc->comp_idx, dps, ts.heap, slot, p, s, res);
+                }
+#endif
+                const int sel =
+                    local_hash[s] ? g_tex_select.SelectIdxNs(local_hash[s], own_ns, own_ns_hash, 0, sel_gens) : -1;
                 if (g_diag_arms.texflip_arm.load(std::memory_order_relaxed) > 0) {
                     struct Seen {
                         ID3D12Resource* res;
@@ -304,7 +314,9 @@ void StampClaimedTextures(DrawContext& ctx)
                     ModTextureStore::Entry alias_entry;
                     if (tgt &&
                         g_mod_textures.EntryAt(
-                            g_tex_select.SelectIdxNs(tgt, own_ns, own_ns_hash, g_tex_select.DrawnMip(hash, tgt)), &alias_entry)) {
+                            g_tex_select.SelectIdxNs(
+                                tgt, own_ns, own_ns_hash, g_tex_select.DrawnMip(hash, tgt), sel_gens),
+                            &alias_entry)) {
                         rep = alias_entry.srv;
                         rep_res = alias_entry.res;
                         swap_rule = tgt;

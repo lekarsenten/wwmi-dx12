@@ -7,7 +7,13 @@
 
 // Every loaded mod texture at the size its mod's budget (A19) allows: the largest textures of a mod over it go down a
 // level at a time, from the mips in their file or re-encoded on the graphics card; a raised budget brings them back.
-// From Auto up, the collector (tex_gc) decides below that ceiling, and which textures are let go.
+// At every step but Original, the collector (tex_gc) decides below that ceiling, and which textures are let go.
+#ifdef WWMI_DEBUG
+// Debug pipe `texmem`: every loaded mod texture by mod, with its allocation and last use; `texmem <part of a mod name>`
+// lists that mod's textures one by one. Safe off the present thread.
+std::string TexMemListing(const std::string& filter);
+#endif
+
 class TexBudget : public TexReplace::Client {
 public:
     void Tick(); // present thread, after the replacer's

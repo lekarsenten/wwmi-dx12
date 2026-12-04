@@ -6,6 +6,8 @@
 #include "../migoto/dx12_wrap.h"
 #include "../migoto/dx12_pipeline.h"
 #include "mod_texture_store.h"
+#include "../core/utils.h"
+#include "../core/d3d12_size.h"
 #include "../core/gpu_progress.h"
 #include "../core/dxgi_bc.h"
 #include "../core/log.h"
@@ -13,6 +15,7 @@
 #include <algorithm>
 #include "../addon/addon.h"
 #include "tex_place.h"
+#include "tex_dangling.h"
 
 TexReplace g_tex_replace;
 
@@ -67,6 +70,9 @@ PortApi::LoadedTexture Take(PortApi::LoadedTexture& t)
 void TexReplace::OnRetire(ID3D12Resource* res)
 {
     if (!res || res->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return;
+#ifdef WWMI_DEBUG
+    g_tex_dangling.Gone(res, true);
+#endif
     const bool keyed = g_mod_textures.IndexOf(res) >= 0;
     std::lock_guard l(g_tex_replace.dying_mtx_);
     if (g_tex_replace.watched_.erase(res) || keyed) g_tex_replace.dying_.insert(res);
@@ -168,8 +174,7 @@ void TexReplace::StartPass(Pass p)
                 Drop(t);
                 continue;
             }
-            const D3D12_RESOURCE_ALLOCATION_INFO ai = g_addon.d3d12_device->GetResourceAllocationInfo(0, 1, &rd);
-            jobs.push_back({ std::move(t), pass_.gen, ai.SizeInBytes });
+            jobs.push_back({ std::move(t), pass_.gen, D3D12AllocationBytes(g_addon.d3d12_device, rd) });
         }
     }
     pass_.queued = (unsigned)jobs.size();
@@ -469,7 +474,7 @@ void TexReplace::EndPass(const char* why)
         "TEXREPL %s: %u of %u texture(s) swapped (%.0f MB) in %.0f ms%s%s; %u did not load, %u no longer held "
         "what was loaded; slots moved: %u CPU-only, %u shader-visible, %u rewritten by the game meanwhile; "
         "%u unstamp backup(s) moved",
-        PassName(pass_.pass), pass_.swapped, pass_.queued, (double)pass_.bytes / 1048576.0, ms, why ? " -- " : "",
+        PassName(pass_.pass), pass_.swapped, pass_.queued, (double)pass_.bytes / kMiB, ms, why ? " -- " : "",
         why ? why : "", pass_.failed, pass_.stale, pass_.slots.moved_cpu_only, pass_.slots.moved_visible,
         pass_.slots.raced, pass_.slots.backups);
     if (pass_.pass == Pass::Sized)

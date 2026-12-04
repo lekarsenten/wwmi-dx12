@@ -59,14 +59,14 @@ void DrawTexturePanel()
     {
         int watch = (int)g_settings.tex_watch_ms;
         if (NSliderInt("C12",
-                "Auto: how long a lowered texture is drawn, with nothing loading, before it comes back sharp (ms)",
+                "Balanced and Mods first: how long a lowered texture is drawn, with nothing loading, before it comes back sharp (ms)",
                 &watch, 500, 5000)) {
             g_settings.tex_watch_ms = (unsigned)watch;
             g_settings.Save(L"tex_watch_ms", g_settings.tex_watch_ms);
         }
         int cap = (int)g_settings.tex_vram_cap_mb;
         if (NSliderInt("C13",
-                "Auto: take the video memory budget as at most this (MB; 0 = what Windows gives), to try a smaller card",
+                "Balanced and Mods first: take the video memory budget as at most this (MB; 0 = what Windows gives), to try a smaller card",
                 &cap, 0, 16384)) {
             g_settings.tex_vram_cap_mb = (unsigned)cap;
             g_settings.Save(L"tex_vram_cap_mb", g_settings.tex_vram_cap_mb);

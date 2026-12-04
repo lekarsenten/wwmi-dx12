@@ -64,7 +64,8 @@ public:
     void NoteClaimedIbHash(uint32_t ib_hash);
     // SKIPONLY: the mesh hashes whose game draws a mod drops; no lock on the draw path unless a mod declares one.
     bool SkipVbHashAny() const { return skip_vbhash_any_.load(std::memory_order_relaxed); }
-    std::shared_ptr<const std::unordered_set<uint32_t>> SkipVbHashes();
+    std::shared_ptr<const std::unordered_set<uint32_t>> SkipVbHashes(uint32_t* gen); // gen: the set's, read with it
+    uint32_t SkipVbHashGen() const { return skip_vbhash_gen_.load(std::memory_order_acquire); }
     void SetSkipVbHashes(std::shared_ptr<const std::unordered_set<uint32_t>> hashes);
     void NoteSkipVbHashDrop() { ++skip_vbhash_drops_; }
     uint32_t SkipVbHashDrops() const { return skip_vbhash_drops_.load(); }
@@ -142,6 +143,7 @@ private:
     std::mutex skip_vbhash_mutex_;
     std::shared_ptr<const std::unordered_set<uint32_t>> skip_vbhash_;
     std::atomic<bool> skip_vbhash_any_{ false };
+    std::atomic<uint32_t> skip_vbhash_gen_{ 0 }; // bumped with each new set, under skip_vbhash_mutex_
     std::atomic<uint32_t> skip_vbhash_drops_{ 0 };
     std::mutex small_mesh_mutex_;
     std::shared_ptr<const std::unordered_set<uint32_t>> small_mesh_;

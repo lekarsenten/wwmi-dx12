@@ -604,22 +604,6 @@ static void SkU0ChainLog(
         wchar_t so[128] = { 0 };
         PortApi::ShaderOverrideSection(bf_hash, so, std::size(so));
 
-        if (ck.shapekey && MigotoPort::FrameAnalysisArmed()) {
-            DrawCallInfo dci{};
-            dci.type = DrawCall::Dispatch;
-            dci.ThreadGroupCountX = group_count_x;
-            dci.ThreadGroupCountY = group_count_y;
-            dci.ThreadGroupCountZ = group_count_z;
-            MigotoPort::FrameAnalysisAfterDraw(true, &dci, 0, 0, cs_hash); // cs_hash NAMES the file
-            if (logger::enabled(1)) {
-                static std::atomic<bool> said{ false };
-                if (!said.exchange(true))
-                    logger::write("SKDUMP: game shapekey dispatch cs=%016llx dumped from PipeState only "
-                                  "(nothing published, see above) -- the UNMODDED reference to diff ours against",
-                        (unsigned long long)cs_hash);
-            }
-        }
-
         char sig[320];
         _snprintf_s(sig, sizeof(sig), _TRUNCATE,
             "%d%d%d|%llx|%d%d|%llx|%d|%u|%u|%08x|%d|%d|%d|%d|%d|%d|%d|%u,%u,%u|%d/%u",
@@ -670,7 +654,8 @@ void ShapekeyResolver::ResolveU0(command_list* cmd_list, uint64_t cs_hash, uint3
         }
     }
 
-    if (g_sk_toggles.publish_cs_u0 && ck.shapekey && ck.push < 0) {
+    const bool u0_not_published = ck.push < 0 || ck.push == PortApi::kPushUavNotUavResource;
+    if (g_sk_toggles.publish_cs_u0 && ck.shapekey && u0_not_published) {
         const int cleared = PortApi::PushGameComputeUav(0, nullptr, 0, 0);
         if (g_debug) {
             if (ProbeArmed() && DiagOnce("CSU0-CLEAR", (int)ck.desc))

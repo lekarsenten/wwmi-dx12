@@ -10,6 +10,7 @@
 #include "../shapekeys/sk_toggles.h"
 #include "../hooks/cmd_bind_hooks.h"
 #include "../migoto/frame_analysis_driver.h"
+#include "../instrumentation/draw_dump_publish.h"
 #include "../mods/mod_set.h"
 
 DispatchToggles g_dispatch_toggles;
@@ -18,6 +19,7 @@ bool on_dispatch(command_list* cmd_list, uint32_t group_count_x, uint32_t group_
 {
     PROF(PROF_Dispatch);
     if (g_addon.disabled || !g_addon.is_dx12) return false;
+    if (g_command_lists.Bypassed(cmd_list)) return false;
     MigotoPort::FrameAnalysisDrawScope
         fa_scope; // see on_draw_indexed_body: g_fa_mtx first, one hook at a time while armed
     uint64_t cs_hash = 0;
@@ -34,6 +36,8 @@ bool on_dispatch(command_list* cmd_list, uint32_t group_count_x, uint32_t group_
     SkU0Ident ck;
     ck.shapekey = (g_dispatch_toggles.morph_cs_hash &&
         (cs_hash == g_dispatch_toggles.morph_cs_hash || cs_hash == 0xc1a7f1fec51b482fULL));
+
+    DumpGameDispatch(cmd_list, ck.shapekey, cs_hash, group_count_x, group_count_y, group_count_z);
 
     {
         PROF(PROF_Disp_Resolve);

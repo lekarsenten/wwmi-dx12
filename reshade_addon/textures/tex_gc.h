@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include <vector>
 
-// Auto (A19): mod textures kept within what the game leaves free. Nothing changes while they fit. Short of room for
+// A19 at every step but Original: mod textures kept within what the game leaves free. Nothing changes while they fit. Short of room for
 // a texture on screen that is below its size, what has gone unseen a while in generation 0 or 1 goes a level down,
 // and out once it can go no lower; generation 2 unseen for a minute is generation 1 again. Short of memory, then
 // the rest off screen, then, once short for 3 s, what is on screen. What is seen again comes back up. With A20,
@@ -40,8 +40,10 @@ public:
             0; // the room by game: what raises may fill, so a raise is not short at the game's next peak
         uint64_t headroom = 0; // the margin (5% of the budget) and the band: room ends this far below the budget
         uint64_t card = 0; // the adapter's own memory
+        uint64_t share = 0; // A25: the vanilla share, kept free of mod textures
     };
-    // The card, the budget, what is vacant or how far over the headroom; then the parts. GiB, rounded so they add up.
+    // The budget (of the card), what is vacant or how far over; then game and add-ons (of the vanilla space), mod
+    // textures of the space left them, headroom. GiB, rounded so they add up.
     static void Lines(const Reading& r, std::string& budget_line, std::string& parts_line);
     void Tick(); // present thread, every frame
     void Stop();
@@ -59,7 +61,7 @@ private:
         unsigned ceiling = 0; // the ceiling's level at the last collection
         unsigned most = 0; // the furthest down it may go, at the last collection; 0 when fixed
         ID3D12Resource* res = nullptr;
-        uint64_t last_ms = 0; // last draw seen; first tracked counts as one
+        uint64_t last_ms = 0; // last draw seen; first tracked takes the store's stamp, or counts as one without it
         bool returned = false; // let go and asked for again
         uint64_t back_ms = 0; // ... when: with no draw seen since, it is in use unstamped and not let go again
         bool told = false;

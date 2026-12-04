@@ -74,7 +74,7 @@ bool TexLodCache::LearnExact(uint32_t low, uint32_t high, uint32_t mip, bool cha
     return true;
 }
 
-bool TexLodCache::LearnLookalike(uint32_t low, uint32_t high, uint32_t mip, float ssim, bool chain, bool place)
+bool TexLodCache::LearnLookalike(uint32_t low, uint32_t high, uint32_t mip, float ssim, bool chain, PlaceLink place)
 {
     if (!low || !high || low == high || degenerate_.count(low)) return false;
     auto rf = refuted_.find(low);
@@ -119,7 +119,7 @@ void TexLodCache::ChainAlias(uint32_t id, int depth, uint32_t mip, ChainWalk& wa
             return;
         }
     } else {
-        const bool added = look ? LearnLookalike(id, rule, mip, walk.ssim, true, false)
+        const bool added = look ? LearnLookalike(id, rule, mip, walk.ssim, true, walk.place)
                                 : LearnExact(id, rule, mip, true, false, "lineage-chain");
         if (g_debug && added)
             logger::write("LINEAGE-CHAIN %08x -> %08x mip %u (%s: fed a mip of a texture that is that target)", id,
@@ -144,10 +144,12 @@ void TexLodCache::Feeds(uint32_t lower, uint32_t big, uint32_t big_rule, uint32_
     const bool look = !big_rule && !ExactRecord(big);
     uint32_t mip = steps;
     float ssim = 0;
+    PlaceLink place = PlaceLink::None;
     if (!big_rule) {
         const Link& k = records_.find(big)->second.links.front();
         mip = TexLodBelow(k.mip, steps);
         ssim = k.ssim;
+        place = k.place;
     }
     if (g_debug && DiagOnce("LINEAGE-WALK", (int)lower))
         logger::write("LINEAGE-WALK %08x fed %08x (%s) -> rule %08x", lower, big,
@@ -159,6 +161,7 @@ void TexLodCache::Feeds(uint32_t lower, uint32_t big, uint32_t big_rule, uint32_
     walk.rule = rule;
     walk.look = look;
     walk.ssim = ssim;
+    walk.place = place;
     ChainAlias(lower, 0, mip, walk);
 #ifdef WWMI_DEBUG
     if (g_debug && walk.rewalks_skipped && DiagChanged(&feeders_, (int)lower, walk.depth_of.size()))
@@ -271,11 +274,86 @@ uint32_t TexLodCache::AddMipExact(uint32_t low, uint32_t high, unsigned mip, boo
 bool TexLodCache::LearnVisual(uint32_t low, uint32_t high, float ssim)
 {
     std::lock_guard l(mutex_);
-    return g_settings.texlod_cache && LearnLookalike(low, high, 0, ssim, false, false);
+    return g_settings.texlod_cache && LearnLookalike(low, high, 0, ssim, false, PlaceLink::None);
 }
 
-bool TexLodCache::LearnPlace(uint32_t low, uint32_t high)
+bool TexLodCache::LearnPlace(uint32_t low, uint32_t high, PlaceLink why)
 {
     std::lock_guard l(mutex_);
-    return g_settings.texlod_cache && LearnLookalike(low, high, 0, 1.f, false, true);
+    return g_settings.texlod_cache && LearnLookalike(low, high, 0, 1.f, false, why);
+}
+
+void TexLodCache::PlaceLinksChecked(bool (*has_reference)(uint32_t target, void* user), void* user)
+{
+    std::lock_guard l(mutex_);
+    if (!g_settings.texlod_cache) return;
+    std::set<uint32_t> unproven;
+    std::vector<uint32_t> changed;
+    size_t by_place = 0;
+    size_t proven = 0;
+    size_t carried = 0;
+    const auto drop = [&](const auto& gone) {
+        for (auto it = records_.begin(); it != records_.end();) {
+            auto& links = it->second.links;
+            const size_t was = links.size();
+            links.erase(std::remove_if(links.begin(), links.end(), gone), links.end());
+            if (links.size() == was) {
+                ++it;
+                continue;
+            }
+            changed.push_back(it->first);
+            it = links.empty() ? records_.erase(it) : std::next(it);
+        }
+    };
+    drop([&](const Link& k) {
+        if (k.exact || k.place == PlaceLink::None || k.place == PlaceLink::OtherCodec || !has_reference(k.high, user))
+            return false;
+        if (k.place == PlaceLink::Unchecked) unproven.insert(k.high);
+        ++by_place;
+        return true;
+    });
+    if (!unproven.empty())
+        drop([&](const Link& k) {
+            if (unproven.count(k.high) == 0) return false;
+            const bool from_place = !k.exact && k.chain && k.place == PlaceLink::None && k.ssim >= 0.9995f;
+            if (!k.exact && !from_place) return false;
+            ++(k.exact ? proven : carried);
+            return true;
+        });
+    if (changed.empty()) return;
+    for (uint32_t low : changed) Publish(low);
+    MarkDirty();
+    logger::write(
+        "TexLod: %zu by-place link(s) dropped -- their target has a reference, the look decides them. %zu of the "
+        "target(s) held one from before the look was asked: %zu proven low(s) and %zu chained look-alike(s) under "
+        "them dropped too, learned again from the game's own data",
+        by_place, unproven.size(), proven, carried);
+}
+
+void TexLodCache::LookalikesRetracted(const std::vector<uint32_t>& targets)
+{
+    std::lock_guard l(mutex_);
+    if (!g_settings.texlod_cache || targets.empty()) return;
+    const std::set<uint32_t> gone(targets.begin(), targets.end());
+    std::vector<uint32_t> changed;
+    size_t links_gone = 0;
+    for (auto it = records_.begin(); it != records_.end();) {
+        auto& links = it->second.links;
+        const size_t was = links.size();
+        links.erase(std::remove_if(links.begin(), links.end(),
+                        [&](const Link& k) { return !k.exact && gone.count(k.high) != 0; }),
+            links.end());
+        if (links.size() == was) {
+            ++it;
+            continue;
+        }
+        links_gone += was - links.size();
+        changed.push_back(it->first);
+        it = links.empty() ? records_.erase(it) : std::next(it);
+    }
+    logger::write("TexLod: %zu look-alike link(s) to the %zu target(s) whose reference a seed took back dropped",
+        links_gone, gone.size());
+    if (changed.empty()) return;
+    for (uint32_t low : changed) Publish(low);
+    MarkDirty();
 }

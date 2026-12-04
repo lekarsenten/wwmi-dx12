@@ -27,7 +27,7 @@ public:
     ID3D12PipelineState* BlendFromDesc(reshade::api::device* dev, uint64_t src_pso,
         const struct D3D11_BLEND_DESC* bdesc, const float bf[4], bool decensor);
     ID3D12PipelineState* InputLayout(reshade::api::device* dev, uint64_t src_pso,
-        const struct D3D11_INPUT_ELEMENT_DESC* elements, uint32_t count, bool decensor, bool rfx);
+        const struct D3D11_INPUT_ELEMENT_DESC* elements, uint32_t count, bool decensor, bool rfx, bool matcap = false);
     // The source with a list's own shaders and root signature in place of its own, and the blend, rasterizer, depth,
     // input layout and targets a [CustomShader] set in place of the source's (MigotoPort::GameBindings::pipeline).
     ID3D12PipelineState* ModShaders(reshade::api::device* dev, uint64_t src_pso, const MigotoPort::ModPipeline& mp);

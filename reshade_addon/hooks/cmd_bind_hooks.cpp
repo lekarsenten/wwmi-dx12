@@ -9,6 +9,7 @@
 #include "../addon/addon.h"
 #include "../addon/settings.h"
 #include "../rabbitfx/decensor_rest.h"
+#include "../rabbitfx/weather_follow.h"
 #include "resource_tracker.h"
 #include "../mods/component_table.h"
 #include "../mods/game_cb_reader.h"
@@ -17,6 +18,7 @@
 
 void on_bind_pipeline(command_list* cmd_list, pipeline_stage type, pipeline pipeline)
 {
+    if (g_addon.disabled) return;
     PROF(PROF_BindPipeline);
     uint64_t vc = 0;
     uint64_t ps = 0;
@@ -28,7 +30,8 @@ void on_bind_pipeline(command_list* cmd_list, pipeline_stage type, pipeline pipe
         auto& st = g_command_lists.Gfx(cmd_list);
         st.gfx_pso = pipeline.handle;
         st.gfx_set = 0;
-        if (ps && !g_addon.disabled) {
+        if (ps) {
+            g_weather.NoteShaders(vc, ps, pipeline.handle);
             uint64_t pso = pipeline.handle;
             if (g_settings.hide_char_outlines) {
                 g_outline_hide.ReadNoted();
@@ -69,6 +72,7 @@ void on_bind_pipeline(command_list* cmd_list, pipeline_stage type, pipeline pipe
 void on_bind_vertex_buffers(command_list* cmd_list, uint32_t first, uint32_t count, const resource* buffers,
     const uint64_t* offsets, const uint32_t* strides)
 {
+    if (g_addon.disabled) return;
     PROF(PROF_BindVB);
     auto& state = g_command_lists.Gfx(cmd_list);
     const uint32_t n = first < 16 ? std::min<uint32_t>(count, 16 - first) : 0;
@@ -90,6 +94,7 @@ void on_bind_vertex_buffers(command_list* cmd_list, uint32_t first, uint32_t cou
 // Track the game's bound index buffer so we can restore it after our override.
 void on_bind_index_buffer(command_list* cmd_list, resource buffer, uint64_t offset, uint32_t index_size)
 {
+    if (g_addon.disabled) return;
     PROF(PROF_BindIB);
     auto& state = g_command_lists.Gfx(cmd_list);
     if (buffer.handle != 0) {
@@ -108,6 +113,7 @@ void on_bind_index_buffer(command_list* cmd_list, resource buffer, uint64_t offs
 
 void on_bind_render_targets(command_list* cmd_list, uint32_t count, const resource_view* rtvs, resource_view dsv)
 {
+    if (g_addon.disabled) return;
     PROF(PROF_BindRT);
     const uint32_t gen = dsv.handle ? g_command_lists.NextRtPass() : 0;
     CmdRT& e = g_command_lists.Rt(cmd_list);
@@ -119,6 +125,7 @@ void on_bind_render_targets(command_list* cmd_list, uint32_t count, const resour
 
 void on_bind_viewports(command_list* cmd_list, uint32_t first, uint32_t count, const viewport* vps)
 {
+    if (g_addon.disabled) return;
     if (!cmd_list || !vps || first != 0) return; // partial updates are not a thing in this game
     auto& st = g_command_lists.Gfx(cmd_list);
     const uint32_t n = count < 16 ? count : 16;
@@ -129,7 +136,7 @@ void on_bind_viewports(command_list* cmd_list, uint32_t first, uint32_t count, c
 
 void on_bind_scissor_rects(command_list* cmd_list, uint32_t first, uint32_t count, const rect* rects)
 {
-    if (!g_draw_toggles.restore_nonpso) return;
+    if (g_addon.disabled || !g_draw_toggles.restore_nonpso) return;
     if (!cmd_list || !rects || first != 0) return;
     auto& st = g_command_lists.Gfx(cmd_list);
     const uint32_t n = count < 16 ? count : 16;
@@ -140,7 +147,7 @@ void on_bind_scissor_rects(command_list* cmd_list, uint32_t first, uint32_t coun
 void on_bind_pipeline_states(
     command_list* cmd_list, uint32_t count, const dynamic_state* states, const uint32_t* values)
 {
-    if (!g_draw_toggles.restore_nonpso) return;
+    if (g_addon.disabled || !g_draw_toggles.restore_nonpso) return;
     if (!cmd_list || !states || !values) return;
     auto& st = g_command_lists.Gfx(cmd_list);
     for (uint32_t i = 0; i < count; ++i) {

@@ -17,6 +17,7 @@
 #include "../migoto/dx12_input_layout.h"
 #include "../migoto/port_api.h"
 #include "../mods/wwmi_runtime.h"
+#include <cstring>
 
 PipelineRegistry g_pipelines;
 
@@ -244,22 +245,70 @@ uint64_t PipelineRegistry::PsReadMask(uint64_t pso)
     return s ? s->psr.load(std::memory_order_acquire) : ~0ull;
 }
 
+bool PipelineRegistry::Facts::operator==(const Facts& o) const
+{
+    auto same_srv = [](const DxilSrvRegs& a, const DxilSrvRegs& b) {
+        return a.lo == b.lo && a.hi == b.hi && a.unbounded == b.unbounded && a.parsed == b.parsed &&
+            memcmp(a.kind, b.kind, sizeof a.kind) == 0;
+    };
+    return same_srv(ps_srv, o.ps_srv) && same_srv(vs_srv, o.vs_srv) && vs_cb == o.vs_cb && ps_cb == o.ps_cb &&
+        cull == o.cull && ps_srv_ok == o.ps_srv_ok && vs_srv_ok == o.vs_srv_ok && vs_cb_ok == o.vs_cb_ok &&
+        ps_cb_ok == o.ps_cb_ok && cull_ok == o.cull_ok;
+}
+
+uint64_t PipelineRegistry::Facts::Hash() const
+{
+    uint64_t h = kFnv64Basis;
+    auto mix = [&h](uint64_t v) {
+        h ^= v;
+        h *= kFnv64Prime;
+    };
+    for (const DxilSrvRegs* r : { &ps_srv, &vs_srv }) {
+        mix(r->lo);
+        mix(r->hi);
+        mix((uint64_t)r->unbounded | ((uint64_t)r->parsed << 1));
+        for (uint8_t k : r->kind) mix(k);
+    }
+    for (uint32_t b : vs_cb) mix(b);
+    for (uint32_t b : ps_cb) mix(b);
+    mix((uint64_t)cull);
+    mix((uint64_t)ps_srv_ok | ((uint64_t)vs_srv_ok << 1) | ((uint64_t)vs_cb_ok << 2) | ((uint64_t)ps_cb_ok << 3) |
+        ((uint64_t)cull_ok << 4));
+    return h;
+}
+
+const PipelineRegistry::Facts* PipelineRegistry::Intern(const Facts& f)
+{
+    const uint64_t h = f.Hash();
+    std::lock_guard lock(facts_mutex_);
+    std::vector<std::unique_ptr<Facts>>& bucket = facts_[h];
+    for (const std::unique_ptr<Facts>& p : bucket)
+        if (*p == f) return p.get();
+    bucket.push_back(std::make_unique<Facts>(f));
+    return bucket.back().get();
+}
+
+const PipelineRegistry::Facts* PipelineRegistry::FactsOf(uint64_t pso)
+{
+    const Slot* s = SlotOf(pso, false);
+    return s ? s->facts.load(std::memory_order_acquire) : nullptr;
+}
+
 DxilSrvRegs PipelineRegistry::SrvRegs(uint64_t pso, char stage)
 {
-    std::lock_guard lock(regs_mutex_);
-    auto& m = (stage == 'v') ? vs_regs_ : ps_regs_;
-    auto it = m.find(pso);
-    return it == m.end() ? DxilSrvRegs{} : it->second;
+    const Facts* f = FactsOf(pso);
+    if (!f) return DxilSrvRegs{};
+    if (stage == 'v') return f->vs_srv_ok ? f->vs_srv : DxilSrvRegs{};
+    return f->ps_srv_ok ? f->ps_srv : DxilSrvRegs{};
 }
 
 bool PipelineRegistry::VsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& bytes)
 {
     bytes = 0;
     if (reg >= 16) return false;
-    std::lock_guard lock(regs_mutex_);
-    auto it = vs_cbs_.find(pso);
-    if (it == vs_cbs_.end()) return false;
-    bytes = it->second[reg];
+    const Facts* f = FactsOf(pso);
+    if (!f || !f->vs_cb_ok) return false;
+    bytes = f->vs_cb[reg];
     return true;
 }
 
@@ -267,30 +316,32 @@ bool PipelineRegistry::PsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& byte
 {
     bytes = 0;
     if (reg >= 16) return false;
-    std::lock_guard lock(regs_mutex_);
-    auto it = ps_cbs_.find(pso);
-    if (it == ps_cbs_.end()) return false;
-    bytes = it->second[reg];
+    const Facts* f = FactsOf(pso);
+    if (!f || !f->ps_cb_ok) return false;
+    bytes = f->ps_cb[reg];
     return true;
 }
 
 bool PipelineRegistry::CbufferBytes(uint64_t pso, char stage, std::array<uint32_t, 16>& bytes)
 {
     bytes = {};
-    std::lock_guard lock(regs_mutex_);
-    const auto& m = stage == 'p' ? ps_cbs_ : vs_cbs_;
-    auto it = m.find(pso);
-    if (it == m.end()) return false;
-    bytes = it->second;
+    const Facts* f = FactsOf(pso);
+    if (!f) return false;
+    if (stage == 'p') {
+        if (!f->ps_cb_ok) return false;
+        bytes = f->ps_cb;
+        return true;
+    }
+    if (!f->vs_cb_ok) return false;
+    bytes = f->vs_cb;
     return true;
 }
 
 bool PipelineRegistry::CullMode(uint64_t pso, cull_mode* out)
 {
-    std::lock_guard lock(regs_mutex_);
-    auto it = cull_.find(pso);
-    if (it == cull_.end()) return false;
-    *out = it->second;
+    const Facts* f = FactsOf(pso);
+    if (!f || !f->cull_ok) return false;
+    *out = f->cull;
     return true;
 }
 
@@ -425,7 +476,7 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
         static std::set<uint64_t> s_il_seen;
         bool fresh;
         {
-            std::lock_guard lock(regs_mutex_);
+            std::lock_guard lock(il_seen_mutex_);
             fresh = ProbeArmed() && (s_il_seen.size() < 80) && s_il_seen.insert(vs_hash).second;
         }
         if (fresh)
@@ -443,25 +494,19 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
             }
     }
     uint64_t ps_reads = ~0ull;
+    Facts facts;
     {
-        DxilSrvRegs pr;
-        DxilSrvRegs vr;
-        const bool pp = ps_code && DxilShaderSrvRegs(ps_code, ps_size, pr);
+        const bool pp = ps_code && DxilShaderSrvRegs(ps_code, ps_size, facts.ps_srv);
         if (pp) {
             ps_reads = 0;
             for (unsigned r = 0; r < 64; ++r)
-                if (pr.reads(r)) ps_reads |= 1ull << r;
+                if (facts.ps_srv.reads(r)) ps_reads |= 1ull << r;
         }
-        const bool vp = vs_code && DxilShaderSrvRegs(vs_code, vs_size, vr);
-        std::lock_guard lock(regs_mutex_);
-        if (pp)
-            ps_regs_[pipeline.handle] = pr;
-        else
-            ps_regs_.erase(pipeline.handle);
-        if (vp)
-            vs_regs_[pipeline.handle] = vr;
-        else
-            vs_regs_.erase(pipeline.handle);
+        const bool vp = vs_code && DxilShaderSrvRegs(vs_code, vs_size, facts.vs_srv);
+        facts.ps_srv_ok = pp;
+        facts.vs_srv_ok = vp;
+        if (!pp) facts.ps_srv = DxilSrvRegs{};
+        if (!vp) facts.vs_srv = DxilSrvRegs{};
         if (g_debug && ps_code && !pp && DiagOnce("PSV0-NONE", (int)(ps_hash ^ (ps_hash >> 32))))
             logger::write(
                 "PSV0: pixel shader %016llx carries no PSV0 part (%zu bytes) -- its register file is the root signature's",
@@ -492,11 +537,8 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
         for (uint32_t i = 0; i < subobject_count; ++i)
             if (subobjects[i].type == pipeline_subobject_type::rasterizer_state && subobjects[i].count >= 1)
                 rs = static_cast<const rasterizer_desc*>(subobjects[i].data);
-        std::lock_guard lock(regs_mutex_);
-        if (rs)
-            cull_[pipeline.handle] = rs->cull_mode;
-        else
-            cull_.erase(pipeline.handle);
+        facts.cull_ok = rs != nullptr;
+        if (rs) facts.cull = rs->cull_mode;
     }
     {
         std::vector<DxilCbuf> cbs;
@@ -506,13 +548,8 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
         if (ok)
             for (const DxilCbuf& c : cbs)
                 if (c.space == 0 && c.reg < 16) by_reg[c.reg] = c.bytes;
-        {
-            std::lock_guard lock(regs_mutex_);
-            if (ok)
-                vs_cbs_[pipeline.handle] = by_reg;
-            else
-                vs_cbs_.erase(pipeline.handle);
-        }
+        facts.vs_cb_ok = ok;
+        if (ok) facts.vs_cb = by_reg;
         if (g_debug && vs_code && DiagOnce("VSCBUF", (int)(vs_hash ^ (vs_hash >> 32)))) {
             if (!ok)
                 logger::write(
@@ -535,12 +572,10 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
         if (ok)
             for (const DxilCbuf& c : cbs)
                 if (c.space == 0 && c.reg < 16) by_reg[c.reg] = c.bytes;
-        std::lock_guard lock(regs_mutex_);
-        if (ok)
-            ps_cbs_[pipeline.handle] = by_reg;
-        else
-            ps_cbs_.erase(pipeline.handle);
+        facts.ps_cb_ok = ok;
+        if (ok) facts.ps_cb = by_reg;
     }
+    if (Slot* s = SlotOf(pipeline.handle, true)) s->facts.store(Intern(facts), std::memory_order_release);
 
     if (vs_hash && ps_hash) g_pso_clones.Store(pipeline.handle, layout, subobject_count, subobjects);
     if (vs_hash && ps_hash && g_rfx_patch.DecensorCached(ps_hash))
@@ -573,13 +608,8 @@ void PipelineRegistry::Forget(device* device, pipeline pipeline)
             s->chr.store(false);
             s->chrg.store(0);
             s->vb6.store(false);
+            s->facts.store(nullptr, std::memory_order_release);
         }
-        std::lock_guard lock(regs_mutex_);
-        ps_regs_.erase(pipeline.handle);
-        vs_regs_.erase(pipeline.handle);
-        vs_cbs_.erase(pipeline.handle);
-        ps_cbs_.erase(pipeline.handle);
-        cull_.erase(pipeline.handle);
     }
     g_command_lists.ForgetPipeline(pipeline.handle);
 }

@@ -20,7 +20,7 @@ public:
     // Which textures a character draw read at ps-t0..t8, kept per list as DX11 keeps its slots.
     void CarryPsReads(const DrawArgs& da);
     // Where a game character draw binds each texture: recorded while crawling, linked from a seed.
-    void NoteMeshPlaces(const DrawArgs& da);
+    void NoteMeshPlaces(const DrawArgs& da, DrawMesh& mesh);
     // A21: the textures a game character draw reads, while a reference take collects them.
     WWMI_DEBUG_FN void NoteRefTextures(const DrawArgs& da) WWMI_DEBUG_BODY();
     // A21: the textures any draw reads that a section names, indexed or not.
@@ -28,7 +28,30 @@ public:
     // The draw's textures published for the section; the registers pushed, as a mask.
     uint16_t Publish(reshade::api::command_list* cmd_list, int dm, int comp, uint32_t rtv_count);
 
+    // The game's textures the carry memo of the current mod set references.
+    struct Held {
+        unsigned textures = 0;
+        uint64_t bytes = 0;
+        unsigned alone = 0; // the game released them: only the memo keeps them
+        uint64_t alone_bytes = 0;
+    };
+    Held CarryHeld();
+    // Once a second: lets go of carried textures the game has released and no carry has used for a while.
+    void SweepCarry();
+    struct SweptTotal {
+        uint64_t textures = 0;
+        uint64_t bytes = 0;
+    };
+    SweptTotal CarrySweptTotal() const;
+
 private:
+    struct Swept {
+        unsigned textures = 0;
+        uint64_t bytes = 0;
+    };
+    static constexpr uint64_t kCarryIdleMs = 60000; // unused this long after the game released it
+    static constexpr uint64_t kCarrySweepMs = 1000;
+    static constexpr uint64_t kCarryLogMs = 30000;
     struct CarryKey {
         int dm = 0;
         int comp = 0;
@@ -41,6 +64,7 @@ private:
         uint32_t hash = 0;
         unsigned fmt = 0;
         uint32_t frame = 0;
+        uint64_t used_ms = 0; // last Remember or Recall
     };
     // What the list carry last published for one component's pass and register, referenced so it outlives the
     // game's release of it.
@@ -48,6 +72,8 @@ private:
     public:
         void Remember(const CarryKey& k, ID3D12Resource* res, uint32_t hash, unsigned fmt);
         bool Recall(const CarryKey& k, CarriedTexture& out); // with a reference the caller releases
+        Held Count();
+        Swept Sweep(uint64_t now_ms);
 
     private:
         struct PerSet;
@@ -60,6 +86,11 @@ private:
     std::mutex sectex_mutex_;
     std::unordered_map<uint64_t, uint32_t> sectex_last_; // hash | unread << 32 -> last frame a section saw it
     CarryMemo carry_memo_;
+    uint64_t carry_sweep_ms_ = 0;
+    uint64_t carry_log_ms_ = 0;
+    Swept carry_swept_;
+    std::atomic<uint64_t> carry_total_textures_{ 0 };
+    std::atomic<uint64_t> carry_total_bytes_{ 0 };
 };
 extern SectionTexturePublisher g_section_textures;
 

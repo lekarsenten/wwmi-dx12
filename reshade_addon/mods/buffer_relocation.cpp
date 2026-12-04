@@ -8,6 +8,7 @@
 #include "../migoto/dx12_pipeline.h"
 #include "../core/gpu_progress.h"
 #include "../core/d3d12_name.h"
+#include "../core/vram_ledger.h"
 #include "../hooks/resource_tracker.h"
 
 BufferRelocator g_buffer_reloc;
@@ -124,6 +125,7 @@ bool BufferRelocator::Ensure(command_list* cmd_list, ID3D12Resource* orig, unsig
     }
     ID3D12Resource* big = reinterpret_cast<ID3D12Resource*>(big_h.handle);
     DevName(big, L"wwmi relocated buffer");
+    VramLedger::Track(big, VramKind::EnlargedGameBuffer);
     MigotoPort::OwnBuffer(big);
 
     // Seed it with the game's data. The tail past that is where the mod's extra vertices live, zeroed by D3D12.

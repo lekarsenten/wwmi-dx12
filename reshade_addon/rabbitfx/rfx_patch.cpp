@@ -1,8 +1,10 @@
 #include "rfx_patch.h"
 #include "rfx_patched_ps.h"
+#include "decensor_cb.h"
 #include "../core/log.h"
 #include "../core/fnv.h"
 #include "../addon/addon.h"
+#include "../addon/settings.h"
 #include "../hooks/pipeline_registry.h" // PipelineRegistry::SetDecensorVariant
 #include "../migoto/dx12_bridge.h" // MigotoPort::DumpDir -- where the cutout's shader corpus goes
 #include "../mods/wwmi_runtime.h" // WwmiReadFile
@@ -21,10 +23,9 @@ struct RfxPatchedPs {
     std::vector<uint8_t> code;
     unsigned max_reg = 0;
     bool has_glow = false;
+    bool has_matcap = false;
     bool cached = false;
-#ifdef WWMI_DEBUG
     std::vector<RfxOpacitySite> opacity;
-#endif
 }; // empty code = a patch that failed: said once, never retried
 
 namespace {
@@ -37,16 +38,16 @@ struct CacheHdr {
     uint32_t code_size;
     uint32_t max_reg;
     uint32_t has_glow;
-    uint32_t extra_size; // after the code: a debug build's fade-switch sites, skipped by release builds
-    uint32_t reserved;
+    uint32_t extra_size; // after the code: the fade-switch sites (RfxOpacitySite)
+    uint32_t has_matcap;
 };
 constexpr uint32_t kCacheMagic = 0x43584652; // "RFXC"
 
 // The store holds every patch of a PS.
-uint64_t PsKey(uint64_t ps_hash, bool decensor, bool inject, const std::vector<RfxDxilCut>& cuts)
+uint64_t PsKey(uint64_t ps_hash, bool decensor, bool inject, const std::vector<RfxDxilCut>& cuts, bool matcap)
 {
     return ps_hash ^ (decensor ? 0x9E3779B97F4A7C15ull : 0) ^ (inject ? 0 : 0xC2B2AE3D27D4EB4Full) ^
-        (cuts.empty() ? 0 : Fnv1a64(cuts.data(), cuts.size() * sizeof(RfxDxilCut)));
+        (cuts.empty() ? 0 : Fnv1a64(cuts.data(), cuts.size() * sizeof(RfxDxilCut))) ^ (matcap ? 0x165667B19E3779F9ull : 0);
 }
 
 std::wstring CachePath(uint64_t ps_key)
@@ -70,12 +71,11 @@ bool CacheLoad(uint64_t ps_key, uint64_t src_hash, size_t src_size, RfxPatchedPs
     out.code.assign(f.begin() + sizeof h, f.begin() + sizeof h + h.code_size);
     out.max_reg = h.max_reg;
     out.has_glow = h.has_glow != 0;
-#ifdef WWMI_DEBUG
+    out.has_matcap = h.has_matcap != 0;
     if (h.extra_size % sizeof(RfxOpacitySite) == 0) {
         out.opacity.resize(h.extra_size / sizeof(RfxOpacitySite));
         if (h.extra_size) memcpy(out.opacity.data(), f.data() + sizeof h + h.code_size, h.extra_size);
     }
-#endif
     return true;
 }
 
@@ -87,20 +87,14 @@ void CacheStore(uint64_t ps_key, uint64_t src_hash, size_t src_size, const RfxPa
     const std::wstring tmp = path + L".tmp";
     const HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
-#ifdef WWMI_DEBUG
     const uint32_t extra = (uint32_t)(p.opacity.size() * sizeof(RfxOpacitySite));
-#else
-    const uint32_t extra = 0;
-#endif
     const CacheHdr h{ kCacheMagic, WWMI_RFX_SRC_HASH, src_hash, (uint32_t)src_size, (uint32_t)p.code.size(), p.max_reg,
-        p.has_glow ? 1u : 0u, extra, 0 };
+        p.has_glow ? 1u : 0u, extra, p.has_matcap ? 1u : 0u };
     DWORD wr = 0;
     bool ok = WriteFile(f, &h, sizeof h, &wr, nullptr) && wr == sizeof h;
     if (ok && !p.code.empty())
         ok = WriteFile(f, p.code.data(), (DWORD)p.code.size(), &wr, nullptr) && wr == p.code.size();
-#ifdef WWMI_DEBUG
     if (ok && extra) ok = WriteFile(f, p.opacity.data(), extra, &wr, nullptr) && wr == extra;
-#endif
     CloseHandle(f);
     if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp.c_str());
 }
@@ -132,9 +126,11 @@ void RfxPatchWorker::Build(Job& job)
     const bool decensor = job.decensor;
     const bool inject = job.inject;
     const bool cut = !job.cuts.empty();
+    const bool matcap = job.matcap;
     const char* const label = cut ? "UIDCUT" : (inject ? "RFXPATCH" : "RFXDECENSOR");
     unsigned max_reg = 0;
     bool glow = false;
+    bool mc = false;
     CodeBlob dps;
     CodeBlob pps;
     auto settle = [&](ID3D12PipelineState* v) {
@@ -154,7 +150,7 @@ void RfxPatchWorker::Build(Job& job)
             } else if (!pending_.erase(key))
                 orphan = true;
             else {
-                variants_[key] = Made{ v, max_reg, v && glow };
+                variants_[key] = Made{ v, max_reg, v && glow, v && mc };
                 if (v) ++variants_made_;
                 if (!inject) g_pipelines.SetDecensorVariant(src_pso0, reinterpret_cast<uint64_t>(v));
                 if (!inject && v && dps) g_patched_ps.SetDecensored(src_pso0, dps);
@@ -187,7 +183,7 @@ void RfxPatchWorker::Build(Job& job)
     const shader_desc src_ps = *static_cast<const shader_desc*>(ps_so->data);
     if (!src_ps.code || !src_ps.code_size) return settle(nullptr);
     const uint64_t ps_hash = Fnv1a64(src_ps.code, src_ps.code_size);
-    const uint64_t ps_key = PsKey(ps_hash, decensor, inject, job.cuts);
+    const uint64_t ps_key = PsKey(ps_hash, decensor, inject, job.cuts, matcap);
 
     std::shared_ptr<RfxPatchedPs> patched;
     if (auto it = ps_.find(ps_key); it != ps_.end())
@@ -205,15 +201,16 @@ void RfxPatchWorker::Build(Job& job)
             RfxDxilResult r;
             const bool init_ok = RfxDxilInit((g_addon.cso_dir + L"\\dxc").c_str(), why);
             RfxDxilSpec spec{ kRfxGlowReg, kRfxCutoutReg, kRfxParamsReg, decensor, inject };
+            spec.matcap = matcap;
+            for (int i = 0; i < 4; ++i) spec.matcap_reg[i] = kRfxMatcapReg[i];
             spec.cuts = job.cuts;
             ok = init_ok && RfxDxilPatch(src_ps.code, src_ps.code_size, spec, r);
             if (ok) {
                 patched->code = std::move(r.code);
                 patched->max_reg = r.srv_max_reg;
                 patched->has_glow = r.has_glow;
-#ifdef WWMI_DEBUG
+                patched->has_matcap = r.has_matcap;
                 patched->opacity = std::move(r.opacity);
-#endif
             } else if (!r.why.empty())
                 why = r.why;
             if (cut)
@@ -244,6 +241,7 @@ void RfxPatchWorker::Build(Job& job)
             }
             if (r.settled) CacheStore(ps_key, ps_hash, src_ps.code_size, *patched);
         }
+        if (decensor) g_decensor_cbs.NoteShader(ps_hash, patched->opacity);
 #ifdef WWMI_DEBUG
         if (decensor) g_opacity_watch.NoteShader(ps_hash, patched->opacity);
 #endif
@@ -257,6 +255,7 @@ void RfxPatchWorker::Build(Job& job)
     if (patched->code.empty()) return settle(nullptr);
     max_reg = patched->max_reg;
     glow = patched->has_glow;
+    mc = patched->has_matcap;
     if (!cut) {
         if (!inject)
             dps = g_shader_code.Pooled(patched->code.data(), patched->code.size());
@@ -272,8 +271,8 @@ void RfxPatchWorker::Build(Job& job)
     reshade::api::pipeline out = { 0 };
     const bool ok = dev->create_pipeline(job.clone.layout, (uint32_t)subs.size(), subs.data(), &out);
     ID3D12PipelineState* variant = ok ? reinterpret_cast<ID3D12PipelineState*>(out.handle) : nullptr;
-    logger::write("%s variant src=%llx ps=%016llx decensor=%d -> %s", label, src_pso0, (unsigned long long)ps_hash,
-        (int)decensor, variant ? "OK" : "FAILED(create)");
+    logger::write("%s variant src=%llx ps=%016llx decensor=%d matcap=%d -> %s", label, src_pso0,
+        (unsigned long long)ps_hash, (int)decensor, (int)(matcap && mc), variant ? "OK" : "FAILED(create)");
     if (!variant && patched->cached) {
         DeleteFileW(CachePath(ps_key).c_str());
         logger::write(
@@ -294,6 +293,7 @@ void RfxPatchWorker::Run()
             job = std::move(queue_.front());
             queue_.pop_front();
         }
+        FollowWorkerPriority();
         Build(job);
     }
 }
@@ -326,25 +326,28 @@ void RfxPatchWorker::Wake()
     cv_.notify_one();
 }
 
-ID3D12PipelineState* RfxPatchWorker::Variant(
-    reshade::api::device* dev, uint64_t src_pso0, unsigned* ps_max_srv_reg, bool* has_glow, bool decensor)
+ID3D12PipelineState* RfxPatchWorker::Variant(reshade::api::device* dev, uint64_t src_pso0, unsigned* ps_max_srv_reg,
+    bool* has_glow, bool decensor, bool matcap, bool* has_matcap)
 {
     if (ps_max_srv_reg) *ps_max_srv_reg = 0;
     if (has_glow) *has_glow = false;
+    if (has_matcap) *has_matcap = false;
     if (!dev || !src_pso0) return nullptr;
-    const uint64_t src_pso = src_pso0 | ((uint64_t)decensor << 60);
+    const uint64_t src_pso = src_pso0 | ((uint64_t)decensor << 60) | ((uint64_t)matcap << 62); // 4, 5: with the matcap
     {
         std::lock_guard l(mutex_);
         auto it = variants_.find(src_pso);
         if (it != variants_.end()) {
             if (ps_max_srv_reg) *ps_max_srv_reg = it->second.max_reg;
             if (has_glow) *has_glow = it->second.has_glow;
+            if (has_matcap) *has_matcap = it->second.has_matcap;
             return it->second.pso;
         }
         if (pending_.count(src_pso)) return nullptr;
     } // in flight: this draw goes unpatched
 
     Job job{ dev, src_pso0, src_pso, decensor, {} };
+    job.matcap = matcap;
     if (!g_pso_clones.DeepCopy(src_pso0, job.clone)) {
         // As CUSTOMBLEND-MISS: said once, not cached, retried per draw.
         std::lock_guard lv(mutex_);
@@ -358,8 +361,8 @@ ID3D12PipelineState* RfxPatchWorker::Variant(
         if (stop_.load(std::memory_order_acquire)) return nullptr;
         if (!pending_.insert(src_pso).second) return nullptr; // another draw thread queued it first
         queue_.push_back(std::move(job));
-        logger::trace("RFXPATCH queued src=%llx decensor=%d (drawn unpatched until built; %zu queued)", src_pso0,
-            (int)decensor, queue_.size());
+        logger::trace("RFXPATCH queued src=%llx decensor=%d matcap=%d (drawn unpatched until built; %zu queued)",
+            src_pso0, (int)decensor, (int)matcap, queue_.size());
     }
     Wake();
     return nullptr;
@@ -399,7 +402,7 @@ bool RfxPatchWorker::DecensorCached(uint64_t ps_hash)
         FindClose(h);
         logger::write("RFXCACHE: %zu cached shader patch(es) with code", cached_.size());
     });
-    return cached_.count(PsKey(ps_hash, true, false, {})) != 0;
+    return cached_.count(PsKey(ps_hash, true, false, {}, false)) != 0;
 }
 
 void RfxPatchWorker::QueueUid(

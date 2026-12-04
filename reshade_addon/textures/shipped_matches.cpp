@@ -82,3 +82,9 @@ bool ShippedTextureMatches::MarkTaken(const std::wstring& cache_dir, const std::
     ok = fclose(f) == 0 && ok;
     return ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
+
+void ShippedTextureMatches::Forget(const std::wstring& cache_dir)
+{
+    std::lock_guard l(mtx_);
+    DeleteFileW(TakenPath(cache_dir).c_str());
+}

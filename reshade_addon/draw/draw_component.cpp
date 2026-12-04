@@ -35,6 +35,7 @@
 #include "../mods/skeleton_dump.h"
 #include "../mods/buffer_relocation.h"
 #include "../mods/mod_set.h"
+#include <array>
 
 static std::wstring s_rfx_glowmap_fq; // last GlowMap ref no Run has consumed yet
 static std::wstring s_rfx_fxmap_fq; // last FXMap ref: the cutout's input
@@ -165,7 +166,8 @@ struct PortRestore {
     ID3D12GraphicsCommandList* cl = nullptr;
     ID3D12DescriptorHeap* srv = nullptr;
     ID3D12DescriptorHeap* smp = nullptr;
-    std::vector<std::pair<UINT, uint64_t>> tables;
+    std::array<std::pair<UINT, uint64_t>, D3D12_MAX_ROOT_COST> tables;
+    unsigned n_tables = 0;
     DrawContext* ctx = nullptr; // X32: x32_mid raised around the inner call so RestoreGameState knows it is mid-section
     ID3D12PipelineState* pso = nullptr;
 };
@@ -206,15 +208,19 @@ static void EnterSectionScopes(ComponentRun& run, SectionScopes& sc)
     {
         const auto& root = g_command_lists.Gfx(cmd_list).root;
         const uint64_t layh = g_command_lists.GfxLayout(cmd_list);
-        std::vector<LayoutTableParam> ltabs;
-        if (layh) g_layouts.WithTables(layh, [&](const std::vector<LayoutTableParam>& t) { ltabs = t; });
-        for (const auto& t : ltabs) {
+        thread_local std::vector<LayoutTableParam> t_ltabs;
+        t_ltabs.clear();
+        if (layh)
+            g_layouts.WithTables(
+                layh, [&](const std::vector<LayoutTableParam>& t) { t_ltabs.assign(t.begin(), t.end()); });
+        for (const auto& t : t_ltabs) {
             const TableStart ts = TableStartOf(cmd_list->get_device(), root[t.param].table);
             if (!ts) continue;
             auto* hp = ts.Heap();
             if (t.kind == 1 && !port_restore.srv) port_restore.srv = hp;
             if (t.kind == 0 && !port_restore.smp) port_restore.smp = hp;
-            port_restore.tables.emplace_back((UINT)t.param, (uint64_t)root[t.param].table.handle);
+            if (port_restore.n_tables < port_restore.tables.size())
+                port_restore.tables[port_restore.n_tables++] = { (UINT)t.param, (uint64_t)root[t.param].table.handle };
         }
         if (ID3D12DescriptorHeap* gh = GameHeap(cmd_list, 0)) port_restore.srv = gh;
         if (ID3D12DescriptorHeap* gh = GameHeap(cmd_list, 1)) port_restore.smp = gh;
@@ -243,8 +249,9 @@ static void EnterSectionScopes(ComponentRun& run, SectionScopes& sc)
                 const bool root = MigotoPort::g_touched_root_sig && RestoreGameRoot(r->game, r->cl);
                 MigotoPort::g_touched_root_sig = false;
                 if (!root)
-                    for (const auto& t : r->tables)
-                        r->cl->SetGraphicsRootDescriptorTable(t.first, D3D12_GPU_DESCRIPTOR_HANDLE{ t.second });
+                    for (unsigned i = 0; i < r->n_tables; ++i)
+                        r->cl->SetGraphicsRootDescriptorTable(
+                            r->tables[i].first, D3D12_GPU_DESCRIPTOR_HANDLE{ r->tables[i].second });
                 r->ctx->x32_mid = true;
                 RestoreGameState(*r->ctx);
                 r->ctx->x32_mid = false;
@@ -585,7 +592,7 @@ bool DrawComponent(DrawContext& ctx, int dm, const WwmiMod::Component* wc)
     ProfScope _di_compsetup(PROF_DI_CompSetup);
     ProfScope _cs_prep(PROF_CS_Prep);
     const std::wstring& uns = Mods().At(dm).wcl_ns;
-    const std::wstring fq = PortComponentSection(dm, wc->index, wc->tail, uns);
+    const std::wstring& fq = PortComponentSection(dm, wc->index, wc->tail, uns);
     if (fq.empty()) return false;
     bool skip_orig = false;
     ComponentRun run(ctx, dm, wc);
@@ -594,7 +601,7 @@ bool DrawComponent(DrawContext& ctx, int dm, const WwmiMod::Component* wc)
     run.hk.drawindexed = [&run](uint32_t c, uint32_t s2, uint32_t b2) { SectionDrawIndexed(run, c, s2, b2); };
     {
         static std::atomic<bool> once{ false };
-        if (!once.exchange(true))
+        if (!once.load(std::memory_order_relaxed) && !once.exchange(true))
             logger::write("PORTDRAW first component dispatch: mod=%d comp=%d fq='%ls'", dm, wc->index, fq.c_str());
     }
     _cs_prep.End();
@@ -608,7 +615,7 @@ bool DrawComponent(DrawContext& ctx, int dm, const WwmiMod::Component* wc)
         PushGameBindings(run);
         constexpr uint16_t kSkeletonAndObjectCbs = (1u << 2) | (1u << 3) | (1u << 4);
         scopes.push_guard->vs = PushGameConstantBuffers(cmd_list, 'v', kSkeletonAndObjectCbs);
-        scopes.push_guard->ps = PushGameConstantBuffers(cmd_list, 'p', 0);
+        scopes.push_guard->ps = PushGameConstantBuffers(cmd_list, 'p', 0, Mods().At(dm).reads_ps_cb && DecensorOn());
         SwapShadowBoneCb(run);
         {
             auto const& gs = g_command_lists.Gfx(cmd_list);

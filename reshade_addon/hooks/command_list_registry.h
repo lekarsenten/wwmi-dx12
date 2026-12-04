@@ -145,6 +145,7 @@ struct CmdBlock {
     uint64_t gen = 1;
     uint64_t drew_gen = 0; // the recording (gen) a game draw was recorded in
     uint64_t frame_end_gen = 0; // the recording a back-buffer-sized texture went to COMMON in: the game's frame end
+    bool bypassed = false; // reset while A1 was on: this recording stays the game's own until the next reset
     ListPins<ModSet> mod_pins;
     std::vector<UavNote>
         uav_recent; // most recent last; written by on_barrier, read at dispatch, both on the recording thread
@@ -171,7 +172,9 @@ public:
     // 0 for a null list: the port then keeps its old carry-over instead of guessing a recording.
     uint64_t Gen(const void* cmd_list);
     // A game draw in the list's current recording: its submission is game work a step can follow (present_hook.cpp).
-    void NoteDraw(const void* cmd_list);
+    // False for a recording begun while A1 was on: nothing of ours runs in it.
+    bool NoteDraw(const void* cmd_list);
+    bool Bypassed(const void* cmd_list);
     bool DrewThisRecording(const void* cmd_list);
     bool EndsGameFrame(const void* cmd_list);
     // A new render pass (a depth target bound): its generation.

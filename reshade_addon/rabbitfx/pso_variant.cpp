@@ -250,9 +250,10 @@ ID3D12PipelineState* PsoVariantCache::Blend(reshade::api::device* dev, uint64_t 
 }
 
 ID3D12PipelineState* PsoVariantCache::InputLayout(reshade::api::device* dev, uint64_t src_pso,
-    const D3D11_INPUT_ELEMENT_DESC* elements, uint32_t count, bool decensor, bool rfx)
+    const D3D11_INPUT_ELEMENT_DESC* elements, uint32_t count, bool decensor, bool rfx, bool matcap)
 {
     if (!dev || !src_pso || !elements || !count) return nullptr;
+    matcap = matcap && rfx;
     uint64_t lkey = kFnv64Basis;
     for (uint32_t i = 0; i < count; ++i) {
         const D3D11_INPUT_ELEMENT_DESC& e = elements[i];
@@ -260,14 +261,15 @@ ID3D12PipelineState* PsoVariantCache::InputLayout(reshade::api::device* dev, uin
         const uint32_t v[3] = { e.SemanticIndex, (uint32_t)e.Format, e.AlignedByteOffset };
         lkey = Fnv1a64(v, sizeof v, lkey);
     }
-    const CodeBlob dps = rfx ? g_patched_ps.Rfx(src_pso, decensor)
+    const CodeBlob dps = rfx ? g_patched_ps.Rfx(src_pso, decensor, matcap)
         : decensor           ? g_patched_ps.Decensored(src_pso)
                              : nullptr;
     if (rfx && !dps) return nullptr;
-    const uint64_t salt = !dps ? 0
-        : !rfx                 ? 0x9E3779B97F4A7C15ULL
-        : decensor             ? 0xD6E8FEB86659FD93ULL
-                               : 0xC2B2AE3D27D4EB4FULL;
+    const uint64_t salt = (!dps ? 0
+                              : !rfx   ? 0x9E3779B97F4A7C15ULL
+                              : decensor ? 0xD6E8FEB86659FD93ULL
+                                         : 0xC2B2AE3D27D4EB4FULL) ^
+        (matcap ? 0x165667B19E3779F9ULL : 0);
     const uint64_t key = src_pso ^ (lkey * 2654435761ULL) ^ salt;
     {
         std::lock_guard l(layout_mutex_);

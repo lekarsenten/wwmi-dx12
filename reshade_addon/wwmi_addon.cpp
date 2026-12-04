@@ -39,8 +39,10 @@
 #include "addon/debug_layer.h"
 #include "addon/settings.h"
 #include "build_stamp.h"
+#include "core/utils.h"
 #include "instrumentation/crash_handler.h"
 #include "textures/tex_lod.h"
+#include "textures/seed_retractions.h"
 #include "textures/tex_toggles.h"
 #include "ui/overlay.h"
 #include "mods/wwmi_runtime.h"
@@ -52,8 +54,6 @@
 #include "mods/mod_set.h"
 
 extern HINSTANCE migoto_handle;
-
-static std::wstring s_win64; // the game exe's folder, with its trailing separator
 
 static void on_destroy_swapchain(swapchain*, bool resize)
 {
@@ -180,16 +180,14 @@ static bool on_draw_indexed_guarded(command_list* cmd_list, uint32_t index_count
 static bool on_draw_indexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
     int32_t vertex_offset, uint32_t first_instance)
 {
-    g_command_lists.NoteDraw(cmd_list);
 #ifdef WWMI_DEBUG
     if (g_present_log.left.load(std::memory_order_relaxed) > 0) {
         g_present_log.draws.fetch_add(1, std::memory_order_relaxed);
         g_present_log.frame_end_draws.fetch_add(1, std::memory_order_relaxed);
     }
 #endif
-    if (g_addon.disabled)
-        return on_draw_indexed_guarded(
-            cmd_list, index_count, instance_count, first_index, vertex_offset, first_instance);
+    if (g_addon.disabled) return false;
+    if (!g_command_lists.NoteDraw(cmd_list)) return false;
     ModSetScope set_scope(cmd_list);
     if (!MorphDump::Armed() || !Comps().Loaded())
         return on_draw_indexed_guarded(
@@ -226,7 +224,7 @@ static void SetupDirectories()
         wchar_t raw[MAX_PATH] = {};
         wcscpy_s(raw, g_settings.String(L"wwmi_dir").c_str());
         if (raw[0] && PathIsRelativeW(raw)) {
-            const std::wstring joined = s_win64 + raw;
+            const std::wstring joined = GameDir() + raw;
             if (!GetFullPathNameW(joined.c_str(), MAX_PATH, wwmi_dir_buf, nullptr)) wwmi_dir_buf[0] = 0;
         } else {
             wcscpy_s(wwmi_dir_buf, raw);
@@ -240,7 +238,7 @@ static void SetupDirectories()
         return;
     }
     MigotoPort::SetDumpDir((std::wstring(wwmi_dir_buf) + L"\\DX12_Dumps").c_str()); // every capture's root
-    g_addon.data_dir = s_win64 + L"wwmi_dx12";
+    g_addon.data_dir = GameDir() + L"wwmi_dx12";
     const std::wstring cache_dir = g_addon.data_dir + L"\\cache";
     CreateDirectoryW(g_addon.data_dir.c_str(), nullptr);
     CreateDirectoryW(cache_dir.c_str(), nullptr);
@@ -258,8 +256,9 @@ static void SetupDirectories()
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
-        const bool lod = DeleteFileW((cache_dir + L"\\lod_tex_cache.lodcache").c_str()) != 0;
-        const bool look = DeleteFileW((cache_dir + L"\\tex_look.bin").c_str()) != 0;
+        const bool lod = DeleteFileW((cache_dir + L"\\" + kTexLodCacheFile).c_str()) != 0;
+        const bool look = DeleteFileW((cache_dir + L"\\" + kTexLookFile).c_str()) != 0;
+        g_seed_retractions.DropBackup(cache_dir);
         g_settings.Save(L"clear_cache", false);
         ::logger::write("Config: clear_cache=1 -- removed %u cached shader patch(es), %s texture match cache, %s "
                         "texture look cache; the shipped texture matches are taken again",
@@ -267,6 +266,7 @@ static void SetupDirectories()
     }
     g_addon.wwmi_dir = wwmi_dir_buf;
     g_mod_textures.Reload(); // deferred -- executes on first Tick() after device init
+    g_seed_retractions.Start(cache_dir);
     g_tex_lod.Init(cache_dir);
     g_tex_look.Init(cache_dir);
     ::logger::write("Config: wwmi_dir=%S (their engine reads d3dx.ini there, and every mod it includes)", wwmi_dir_buf);
@@ -384,7 +384,7 @@ static bool RegisterWithReShade(HMODULE addon_module)
 // DRED armed before the device exists: 1 on, 0 not wanted, negative = -(the failing HRESULT's low word).
 static int ArmDred()
 {
-    if (!g_settings.dred) return 0;
+    if (!g_settings.GpuCrashDetails()) return 0;
     ID3D12DeviceRemovedExtendedDataSettings* dred = nullptr;
     HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(&dred));
     if (FAILED(hr) || !dred) return -(int)(hr & 0xffff);
@@ -425,7 +425,7 @@ static void EnableDebugLayer()
 // The game's Engine.ini: full-resolution textures and streaming cvars, written only where they differ.
 static void ApplyEngineCvars()
 {
-    std::wstring eng = s_win64 + L"..\\..\\Saved\\Config\\WindowsNoEditor\\Engine.ini";
+    std::wstring eng = GameDir() + L"..\\..\\Saved\\Config\\WindowsNoEditor\\Engine.ini";
     const wchar_t* cvars[][2] = { { L"r.Streaming.FullyLoadUsedTextures", L"1" }, { L"r.MipMapLODBias", L"-1" },
         { L"r.Streaming.Boost", L"30" }, { L"r.Streaming.MinBoost", L"30" }, { L"r.Streaming.HLODStrategy", L"2" } };
     unsigned written = 0;
@@ -445,7 +445,7 @@ static void ApplyEngineCvars()
                       : "already set",
         written, eng.c_str());
     g_addon.cfg_engine_path = eng;
-    g_addon.cfg_db_path = s_win64 + L"..\\..\\Saved\\LocalStorage\\LocalStorage.db";
+    g_addon.cfg_db_path = GameDir() + L"..\\..\\Saved\\LocalStorage\\LocalStorage.db";
 }
 
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE)
@@ -457,37 +457,28 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE)
     GetModuleFileNameW(addon_module, addon_path, MAX_PATH);
     wchar_t* p = wcsrchr(addon_path, L'\\');
     if (p) *p = L'\0';
-    // The ini and the log: next to the game exe (Win64), wherever ReShade loads add-ons from.
-    wchar_t win64[MAX_PATH];
-    GetModuleFileNameW(nullptr, win64, MAX_PATH);
-    p = wcsrchr(win64, L'\\');
-    if (p) *(p + 1) = L'\0';
-    s_win64 = win64;
     // Our shaders and dxc: wwmi_dx12\ next to the addon, else next to the game exe, else the addon's own dir.
     g_addon.cso_dir = addon_path;
-    for (const std::wstring& d : { std::wstring(addon_path) + L"\\wwmi_dx12", s_win64 + L"wwmi_dx12" }) {
+    for (const std::wstring& d : { std::wstring(addon_path) + L"\\wwmi_dx12", GameDir() + L"wwmi_dx12" }) {
         const DWORD a = GetFileAttributesW(d.c_str());
         if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) {
             g_addon.cso_dir = d;
             break;
         }
     }
-    g_settings.Load(s_win64 + L"wwmi_dx12.ini");
-    ::logger::init((s_win64 + L"wwmi_dx12_addon.log").c_str());
+    g_settings.Load(GameDir() + L"wwmi_dx12.ini");
+    ::logger::init((GameDir() + L"wwmi_dx12_addon.log").c_str());
     ::logger::set_build_id(WWMI_VERSION " " WWMI_BUILD_SHA); // emitted the moment the level is raised above 0
 
     const int dred_armed = ArmDred();
-
-    {
-        const int lvl = g_settings.log_level;
-        SetDiagnostics(g_settings.debug, (lvl < 1) ? 1 : (lvl > 2) ? 2 : lvl);
-    }
+    g_watchdogs.NoteDred(dred_armed > 0);
+    SetDiagnostics(g_settings.LogOn());
 
     // Now that the level is live, say what the pre-log arming actually did.
     if (dred_armed > 0)
         ::logger::write("DRED: breadcrumbs + page-fault tracking FORCED ON");
     else if (dred_armed == 0)
-        ::logger::write("DRED: off (dred=1 in the ini turns it on)");
+        ::logger::write("DRED: off (debug = 2 in the ini turns it on)");
     else
         ::logger::write("DRED: unavailable (hr=....%04x) -- device likely already created; a removal will "
                         "report only a reason code",
@@ -501,16 +492,17 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE)
     g_tex_toggles.dhash_filters = g_settings.Int(L"texture_filters", 1) != 0;
     PortApi::SetTextureDHash(&TexDHashLookup, &TexDHashMips);
     ::logger::write(
-        "Config: decensor=%d hide_uid=%d hide_char_outlines=%d lod_resemblance=%d lod_cache=%d buffers_in_vram=%d "
-        "tex_mod_budget=%s tex_distance=%d shapekey_game_batches=%d texture_filters=%d",
+        "Config: decensor=%d hide_uid=%d hide_char_outlines=%d lod_resemblance=%d lod_cache=%d seed_retractions=%d "
+        "buffers_in_vram=%d tex_mod_budget=%s tex_distance=%d shapekey_game_batches=%d texture_filters=%d "
+        "workers_low_priority=%d",
         (int)g_settings.decensor, (int)g_settings.hide_uid, (int)g_settings.hide_char_outlines,
-        (int)g_settings.texlod_resemblance, (int)g_settings.texlod_cache, (int)MigotoPort::g_buffers_in_vram,
+        (int)g_settings.texlod_resemblance, (int)g_settings.texlod_cache, (int)g_settings.seed_retractions,
+        (int)MigotoPort::g_buffers_in_vram,
         TexBudgetName(g_settings.tex_mod_budget), (int)g_settings.tex_distance, (int)g_sk_toggles.game_batches,
-        (int)g_tex_toggles.dhash_filters);
+        (int)g_tex_toggles.dhash_filters, (int)g_settings.workers_low_priority);
     g_tex_defer.Start();
     if (g_settings.dx12_debug_layer) EnableDebugLayer();
-    ::logger::write("Config: debug=%d (diagnostics %s, log level %d)", (int)g_debug, g_debug ? "ON" : "off",
-        g_debug ? g_log_verbosity : 0);
+    ::logger::write("Config: debug=%d (diagnostics %s)", g_settings.debug, g_debug ? "ON" : "off");
 
     ApplyEngineCvars();
 

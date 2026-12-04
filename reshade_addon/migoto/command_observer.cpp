@@ -4,13 +4,22 @@
 #include "port_api_internal.h" // LoadDeferredNow
 #include "dx12_pipeline.h" // NoteTextureUse
 #include "prof_core.h"
+#include "port_toggles.h" // g_own_command_run
 #include "CommandList.h" // the parsed command types the typed observer reads (theirs, unmodified)
+#include "globals.h"
+#include "log.h" // their gLogVerbosity
+#include "profiling.h"
+#include "Overlay.h" // LogOverlayW
 #include "../core/log.h"
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <typeinfo>
+#include <vector>
 
 namespace MigotoPort {
 
@@ -29,10 +38,10 @@ thread_local void* t_observer_user = nullptr;
 thread_local TypedCommandObserverFn t_typed = nullptr;
 thread_local void* t_typed_user = nullptr;
 thread_local const wchar_t* t_cur_ini_line = nullptr;
-thread_local std::vector<CommandListCommand*>* t_trace = nullptr;
 thread_local uint64_t t_cmd_child = 0;
 thread_local bool t_bound_loading = false; // PortApi::BoundLoading
 thread_local CustomResource* t_this_loading = nullptr; // CommandObserver::ThisLoading
+thread_local bool t_load_copies_now = false; // CommandObserver::SetLoadCopiesNow
 
 bool ClassifyCommand(const CommandListCommand* cmd, ::CommandListState* state, ObservedCmd& o)
 {
@@ -107,9 +116,137 @@ std::string CostKindName(CommandListCommand* c)
     return n;
 }
 
+// Their command list runner without the parts that only act while their profiling or frame-analysis log is on.
+bool TheirHooksIdle()
+{
+    return g_own_command_run && !G->analyse_frame && gLogVerbosity < LogVerbosity::DEBUG &&
+        Profiling::mode == Profiling::Mode::NONE;
+}
+
+void RunListUnhooked(CommandList* list, CommandListState* state, bool recursive)
+{
+    list = list->ResolveCommandList();
+    if (state->recursion > MAX_COMMAND_LIST_RECURSION) {
+        LogOverlayW(LOG_WARNING, L"Command list recursion limit exceeded! Circular reference?\n - [%ls]\n",
+            list->ini_section.c_str());
+        return;
+    }
+    if (recursive) ++state->recursion;
+    for (size_t i = 0; i < list->commands.size() && !state->aborted; ++i)
+        list->commands[i]->run(state);
+    if (recursive) --state->recursion;
+}
+
+// An expression as a postfix program, read once: values and variables inline, operators called directly.
+class PostfixExpr {
+public:
+    bool Compile(CommandListEvaluatable* root);
+    float Run(CommandListState* state) const;
+
+private:
+    enum class Kind : uint8_t { Value, Variable, Other, Unary, Binary };
+    struct Step {
+        Kind kind = Kind::Value;
+        float value = 0.f;
+        const float* var = nullptr;
+        CommandListEvaluatable* other = nullptr;
+        CommandListOperator* op = nullptr;
+    };
+    static constexpr unsigned kMaxDepth = 32;
+    bool Add(CommandListEvaluatable* e, unsigned depth);
+    std::vector<Step> steps_;
+};
+
+bool PostfixExpr::Compile(CommandListEvaluatable* root)
+{
+    steps_.clear();
+    return root && Add(root, 1);
+}
+
+bool PostfixExpr::Add(CommandListEvaluatable* e, unsigned depth)
+{
+    if (depth > kMaxDepth) return false;
+    Step s;
+    if (CommandListOperator* op = dynamic_cast<CommandListOperator*>(e)) {
+        if (!op->rhs) return false;
+        if (op->lhs && !Add(op->lhs.get(), depth)) return false;
+        if (!Add(op->rhs.get(), op->lhs ? depth + 1 : depth)) return false;
+        s.kind = op->lhs ? Kind::Binary : Kind::Unary;
+        s.op = op;
+    } else if (CommandListOperand* operand = dynamic_cast<CommandListOperand*>(e)) {
+        if (operand->type == ParamOverrideType::VALUE) {
+            s.kind = Kind::Value;
+            s.value = operand->val;
+        } else if (operand->type == ParamOverrideType::VARIABLE && operand->var_ftarget) {
+            s.kind = Kind::Variable;
+            s.var = operand->var_ftarget;
+        } else {
+            s.kind = Kind::Other;
+            s.other = e;
+        }
+    } else {
+        s.kind = Kind::Other;
+        s.other = e;
+    }
+    steps_.push_back(s);
+    return true;
+}
+
+float PostfixExpr::Run(CommandListState* state) const
+{
+    float stack[kMaxDepth + 1];
+    unsigned n = 0;
+    for (const Step& s : steps_) {
+        switch (s.kind) {
+        case Kind::Value: stack[n++] = s.value; break;
+        case Kind::Variable: stack[n++] = *s.var; break;
+        case Kind::Other: stack[n++] = s.other->evaluate(state); break;
+        case Kind::Unary: stack[n - 1] = s.op->evaluate(std::numeric_limits<float>::quiet_NaN(), stack[n - 1]); break;
+        case Kind::Binary:
+            stack[n - 2] = s.op->evaluate(stack[n - 2], stack[n - 1]);
+            --n;
+            break;
+        }
+    }
+    return stack[0];
+}
+
+// One compiled expression per command, made on the command's first own run (after their optimise pass has rewritten the tree).
+class PostfixOnFirstRun {
+public:
+    const PostfixExpr* Get(CommandListEvaluatable* root)
+    {
+        int s = state_.load(std::memory_order_acquire);
+        if (s == kReady) return &expr_;
+        if (s != kNone) return nullptr;
+        if (!state_.compare_exchange_strong(s, kBusy, std::memory_order_acq_rel)) return nullptr;
+        const bool ok = expr_.Compile(root);
+        state_.store(ok ? kReady : kNever, std::memory_order_release);
+        return ok ? &expr_ : nullptr;
+    }
+
+private:
+    static constexpr int kNone = 0;
+    static constexpr int kBusy = 1;
+    static constexpr int kReady = 2;
+    static constexpr int kNever = 3;
+    std::atomic<int> state_{ kNone };
+    PostfixExpr expr_;
+};
+
+// Match lists for checktextureoverride, one per nesting depth on this thread, reused instead of allocated per run.
+thread_local std::vector<std::unique_ptr<TextureOverrideMatches>> t_match_lists;
+thread_local size_t t_match_depth = 0;
+
+enum class OwnRunKind : uint8_t { None, If, Assign, Lookup };
+
 class ObservedCommand : public CommandListCommand {
 public:
     std::shared_ptr<CommandListCommand> inner;
+    OwnRunKind own_run = OwnRunKind::None;
+    PostfixOnFirstRun postfix;
+    bool RunOwn(CommandListState* state);
+    void NoteVarWrite(uint32_t before);
     ObservedCmd cached; // classified once here, when the targets are static
     bool relevant = false; // the typed observer hears of it at all
     bool cached_ok = false; // `cached` stands; else classified per run with the state
@@ -122,8 +259,8 @@ public:
     CustomResource* sel_res = nullptr;
     CustomResource* file_src = nullptr; // a file texture this copies somewhere a draw does not sample it
     CustomResource* slot_src = nullptr; // ... or into a draw's slot
+    bool file_to_custom = false; // file_src goes into a custom resource, which can wait for the background load
     ResourceCopyOperation* this_copy = nullptr;
-    bool is_if = false;
     bool is_run = false;
     CommandObserver::CmdCost* cost = nullptr;
     explicit ObservedCommand(std::shared_ptr<CommandListCommand> c)
@@ -132,8 +269,13 @@ public:
         ini_line = inner->ini_line;
         CommandListCommand* ic = inner.get();
         cost = g_command_observer.CostKind(ic);
-        is_if = dynamic_cast<IfCommand*>(ic) != nullptr;
         is_run = dynamic_cast<RunExplicitCommandList*>(ic) != nullptr;
+        if (dynamic_cast<IfCommand*>(ic))
+            own_run = OwnRunKind::If;
+        else if (typeid(*ic) == typeid(VariableAssignment) && static_cast<VariableAssignment*>(ic)->var)
+            own_run = OwnRunKind::Assign;
+        else if (typeid(*ic) == typeid(CheckTextureOverrideCommand))
+            own_run = OwnRunKind::Lookup;
         if (VariableAssignment* va = dynamic_cast<VariableAssignment*>(ic)) {
             if (va->var) {
                 sel_var = &va->var->fval;
@@ -165,8 +307,10 @@ public:
                 CustomResource* src = const_cast<ResourceCopyTarget&>(rc->src).GetCustomResource(nullptr);
                 if (src && !src->filename.empty() && draw_slot)
                     slot_src = src;
-                else if (src && !src->filename.empty())
+                else if (src && !src->filename.empty()) {
                     file_src = src;
+                    file_to_custom = rc->dst.type == ResourceCopyTargetType::CUSTOM_RESOURCE;
+                }
             }
         }
         relevant = ClassifyCommand(inner.get(), nullptr, cached);
@@ -255,13 +399,6 @@ bool CommandObserver::Any() const
     return t_observer != nullptr || t_typed != nullptr;
 }
 
-std::vector<CommandListCommand*>* CommandObserver::SetTrace(std::vector<CommandListCommand*>* trace)
-{
-    std::vector<CommandListCommand*>* const prev = t_trace;
-    t_trace = trace;
-    return prev;
-}
-
 void CommandObserver::SetRunExplicitHook(bool (*fn)(CommandListCommand*, ::CommandListState*))
 {
     run_explicit_hook_ = fn;
@@ -326,6 +463,11 @@ void CommandObserver::ClearThisLoading()
 CustomResource* CommandObserver::ThisLoading() const
 {
     return t_this_loading;
+}
+
+void CommandObserver::SetLoadCopiesNow(bool on)
+{
+    t_load_copies_now = on;
 }
 
 CommandObserver::CmdCost* CommandObserver::CostKind(CommandListCommand* c)
@@ -397,8 +539,77 @@ void CommandObserver::CostReport(FILE* f, int frames)
 }
 
 namespace {
+bool ObservedCommand::RunOwn(CommandListState* state)
+{
+    CommandListCommand* const ic = inner.get();
+    switch (own_run) {
+    case OwnRunKind::If: {
+        IfCommand* const c = static_cast<IfCommand*>(ic);
+        const PostfixExpr* const e = postfix.Get(c->expression.evaluatable.get());
+        if (!e) return false;
+        if (e->Run(state))
+            RunListUnhooked(state->post ? c->true_commands_post.get() : c->true_commands_pre.get(), state, false);
+        else
+            RunListUnhooked(state->post ? c->false_commands_post.get() : c->false_commands_pre.get(), state, false);
+        return true;
+    }
+    case OwnRunKind::Assign: {
+        VariableAssignment* const c = static_cast<VariableAssignment*>(ic);
+        const PostfixExpr* const e = postfix.Get(c->expression.evaluatable.get());
+        if (!e) return false;
+        const float orig = c->var->fval;
+        c->var->fval = e->Run(state);
+        if ((c->var->flags & VariableFlags::PERSIST) && c->var->fval != orig) G->user_config_dirty = true;
+        return true;
+    }
+    case OwnRunKind::Lookup: {
+        CheckTextureOverrideCommand* const c = static_cast<CheckTextureOverrideCommand*>(ic);
+        if (c->target.IsRange()) return false;
+        if (t_match_lists.size() <= t_match_depth) t_match_lists.push_back(std::make_unique<TextureOverrideMatches>());
+        TextureOverrideMatches& matches = *t_match_lists[t_match_depth];
+        matches.clear();
+        ++t_match_depth;
+        ResourceCopyTarget* const saved_this = state->this_target;
+        state->this_target = &c->target;
+        c->target.FindTextureOverrides(state, NULL, &matches);
+        if (c->run_pre_and_post_together) {
+            const bool saved_post = state->post;
+            state->post = false;
+            for (size_t i = 0; i < matches.size(); i++)
+                RunListUnhooked(&matches[i]->command_list, state, true);
+            state->post = true;
+            for (size_t i = 0; i < matches.size(); i++)
+                RunListUnhooked(&matches[i]->post_command_list, state, true);
+            state->post = saved_post;
+        } else {
+            for (size_t i = 0; i < matches.size(); i++)
+                RunListUnhooked(state->post ? &matches[i]->post_command_list : &matches[i]->command_list, state, true);
+        }
+        state->this_target = saved_this;
+        --t_match_depth;
+        return true;
+    }
+    case OwnRunKind::None: break;
+    }
+    return false;
+}
+
 void ObservedCommand::run(CommandListState* state)
 {
+    if (own_run != OwnRunKind::None && !g_prof_enabled && !t_observer && TheirHooksIdle()) {
+        const wchar_t* outer = t_cur_ini_line;
+        t_cur_ini_line = ini_line.c_str();
+        uint32_t before = 0;
+        if (sel_var) memcpy(&before, sel_var, sizeof before);
+        if (!RunOwn(state)) inner->run(state);
+        if (assign_var) g_command_observer.Assigned(assign_tag, assign_var);
+        t_cur_ini_line = outer;
+        if (sel_always)
+            g_selection_watch.BumpInputs();
+        else if (sel_var)
+            NoteVarWrite(before);
+        return;
+    }
     const bool timed = g_prof_enabled;
     uint64_t saved = 0;
     int64_t t0 = 0;
@@ -425,14 +636,19 @@ void ObservedCommand::run(CommandListState* state)
     if (sel_var) memcpy(&before, sel_var, sizeof before);
     ID3D11Resource* res_before = sel_res ? sel_res->resource : nullptr;
     const bool null_before = sel_res && sel_res->is_null;
-    std::vector<CommandListCommand*>* const trace = is_if ? nullptr : t_trace;
-    if (trace) {
-        trace->push_back(this);
-        t_trace = nullptr;
-    }
     if (file_src) {
-        PortApi::LoadDeferredNow(file_src);
-        NoteTextureUse(file_src->resource);
+        const bool waits = file_to_custom && !t_load_copies_now;
+        if (waits && !file_src->substantiated) {
+            PortApi::DeferTexture(file_src);
+            if (file_src->substantiated)
+                logger::write("TEXDEFER-COPY %ls: a copy into a mod resource waits for the background load", file_src->filename.c_str());
+        }
+        if (waits && !file_src->resource && PortApi::DeferredPending(file_src)) {
+            t_bound_loading = true;
+        } else {
+            PortApi::LoadDeferredNow(file_src);
+            NoteTextureUse(file_src->resource);
+        }
     }
     bool src_loading = false;
     if (slot_src) {
@@ -455,7 +671,6 @@ void ObservedCommand::run(CommandListState* state)
         if (bound.view) bound.view->Release();
     }
     if (assign_var) g_command_observer.Assigned(assign_tag, assign_var);
-    if (trace) t_trace = trace;
     t_cur_ini_line = outer;
     if (sel_always)
         g_selection_watch.BumpInputs();
@@ -464,18 +679,22 @@ void ObservedCommand::run(CommandListState* state)
             g_selection_watch.ResWatched(sel_res))
             g_selection_watch.BumpInputs();
     } else if (sel_var) {
-        uint32_t after;
-        memcpy(&after, sel_var, sizeof after);
-        if (after != before) {
-            const unsigned g = g_selection_watch.VarsGen();
-            if (g != sel_watch_gen) {
-                sel_watched = g_selection_watch.VarWatched(sel_var);
-                sel_watch_gen = g;
-            }
-            if (sel_watched) g_selection_watch.BumpInputs();
-        }
+        NoteVarWrite(before);
     }
     if (timed) g_command_observer.CostEnd(*cost, t0, saved);
+}
+
+void ObservedCommand::NoteVarWrite(uint32_t before)
+{
+    uint32_t after;
+    memcpy(&after, sel_var, sizeof after);
+    if (after == before) return;
+    const unsigned g = g_selection_watch.VarsGen();
+    if (g != sel_watch_gen) {
+        sel_watched = g_selection_watch.VarWatched(sel_var);
+        sel_watch_gen = g;
+    }
+    if (sel_watched) g_selection_watch.BumpInputs();
 }
 } // namespace
 

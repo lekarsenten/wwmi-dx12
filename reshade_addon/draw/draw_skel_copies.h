@@ -39,6 +39,9 @@ private:
         std::vector<SkelCopyCb> cb4;
         std::vector<uint64_t> keys;
         std::vector<uint64_t> cb4_drawn;
+        bool still = false; // a pose that does not move (an afterimage), or a copy new this frame
+        uint32_t drew = 0;        // components 0..31 drawn this frame, colour passes
+        uint32_t drew_shadow = 0; // the same, shadow passes
     };
     struct SkelCopyMod {
         uint32_t frame = 0;
@@ -48,9 +51,11 @@ private:
         std::vector<SkelCopySeen> cur;
         std::vector<unsigned> prev_slots;
         std::vector<std::vector<SkelBones>> prev_bones;
+        std::vector<char> prev_still; // by skeleton: last frame's copy there was still
         std::vector<std::pair<uint64_t, unsigned>> prev_keys; // last frame's vs-cb2 -> skeleton, joined ones included
     };
     static constexpr unsigned kOversplitFrames = 3;
+    static constexpr double kStillRms = 0.001;
     static void Roll(SkelCopyMod& m, int dm);
     struct PerSet;
 
