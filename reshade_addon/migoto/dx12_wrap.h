@@ -113,6 +113,9 @@ struct WrapResource {
     D3D12_GPU_VIRTUAL_ADDRESS gpu_va = 0;
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     bool foreign = false;
+    // A game constant buffer published at its real size (its shader's declaration): a view of it ends there, so what
+    // reads past the end gets 0 as on DX11, not the game's next constants.
+    bool exact_width = false;
     D3D12_HEAP_TYPE heap_type = (D3D12_HEAP_TYPE)0;
     std::vector<unsigned char> shadow;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
@@ -295,6 +298,8 @@ struct ShaderCode {
     uint32_t cb_size[16] = {};
     bool reflected = false;
     uint64_t content_hash = 0; // of `code`, taken at the first PSO lookup; the PSO cache key
+    std::wstring source; // a pixel shader drawn on the game's vertex shader: its [CustomShader]'s HLSL file
+    bool source_looked_up = false;
     virtual ~ShaderCode() = default;
 };
 ShaderCode* AsShaderCode(void* p);

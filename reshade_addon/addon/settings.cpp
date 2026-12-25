@@ -21,12 +21,10 @@ void AddonSettings::Load(const std::wstring& path)
     decensor = Int(L"decensor", 0) != 0;
     hide_uid = Int(L"hide_uid", 0) != 0;
     hide_char_outlines = Int(L"hide_char_outlines", 0) != 0;
-#ifdef WWMI_DEBUG
-    hide_outline = Int(L"hide_outline", 0) != 0;
-#endif
     match_weather = Int(L"match_weather", 0) != 0;
     weather_transition_s = (std::clamp)(Int(L"weather_transition", kWeatherTransitionDefault), kWeatherTransitionMin, kWeatherTransitionMax);
-    tex_deferred = Int(L"tex_background", 1) != 0;
+    shader_regex = Int(L"shader_regex", 0) != 0;
+    background_loading = Int(L"tex_background", 1) != 0;
     texlod_resemblance = Int(L"lod_resemblance", 1) != 0;
     texlod_cache = Int(L"lod_cache", 1) != 0;
     seed_retractions = Int(L"seed_retractions", 1) != 0;

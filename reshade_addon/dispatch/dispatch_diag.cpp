@@ -12,8 +12,69 @@
 #include "../migoto/port_api.h"
 #include "../mods/game_cb_reader.h"
 #include "../instrumentation/uav_stalker.h"
+#include "../hooks/cmd_bind_hooks.h" // s_iid_cs_hash
 
 using namespace reshade::api;
+
+#ifdef WWMI_DEBUG
+DispatchWatch g_dispatch_watch;
+
+void DispatchWatch::NoteDirect(command_list* cmd_list, uint32_t groups)
+{
+    Record(cmd_list, groups, false);
+}
+
+void DispatchWatch::NoteIndirect(command_list* cmd_list)
+{
+    const CmdState::Bound last = g_command_lists.Gfx(cmd_list).last;
+    indirect_[(size_t)last].fetch_add(1, std::memory_order_relaxed);
+    if (last == CmdState::Bound::Compute) Record(cmd_list, 0, true);
+}
+
+void DispatchWatch::Record(command_list* cmd_list, uint32_t groups, bool indirect)
+{
+    if (!on_.load(std::memory_order_relaxed)) return;
+    uint64_t cs = 0;
+    cmd_list->get_private_data(s_iid_cs_hash, &cs);
+    if (!cs) cs = g_command_lists.Gfx(cmd_list).cmp_pso;
+    std::lock_guard l(mutex_);
+    if (g_frame_id > last_frame_) {
+        on_.store(false, std::memory_order_relaxed);
+        return;
+    }
+    Runs& r = runs_[cs];
+    if (indirect)
+        ++r.indirect;
+    else
+        ++r.direct;
+    r.groups = (std::max)(r.groups, groups);
+}
+
+std::string DispatchWatch::Command(const std::vector<std::string>& args)
+{
+    std::lock_guard l(mutex_);
+    if (args.size() == 1 && args[0] == "all") {
+        last_frame_ = g_frame_id + 1;
+        runs_.clear();
+        on_.store(true, std::memory_order_relaxed);
+        return "recording every compute run for about two frames";
+    }
+    if (!args.empty()) return "ERR csruns [all]";
+    std::string out;
+    char b[160];
+    for (const auto& [cs, r] : runs_) {
+        std::snprintf(b, sizeof b, "cs=%016llx direct=%u indirect=%u groups=%u\n", (unsigned long long)cs, r.direct,
+            r.indirect, r.groups);
+        out += b;
+    }
+    std::snprintf(b, sizeof b,
+        "ExecuteIndirect since start, by the pipeline bound last: none %llu, graphics %llu, "
+        "compute %llu, ray tracing %llu",
+        (unsigned long long)indirect_[0].load(), (unsigned long long)indirect_[1].load(),
+        (unsigned long long)indirect_[2].load(), (unsigned long long)indirect_[3].load());
+    return out + b;
+}
+#endif
 
 void DispatchDiagShapekey(const DispatchArgs& da)
 {

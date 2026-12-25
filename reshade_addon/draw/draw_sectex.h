@@ -66,12 +66,17 @@ private:
         uint32_t frame = 0;
         uint64_t used_ms = 0; // last Remember or Recall
     };
-    // What the list carry last published for one component's pass and register, referenced so it outlives the
-    // game's release of it.
+    // What the list carry last published for one component's pass and register, referenced; one the game has
+    // released is not carried again.
     class CarryMemo {
     public:
+        enum class Recalled {
+            None,
+            Kept, // out holds a reference the caller releases
+            Released, // the game had released it: forgotten, out names it without a reference
+        };
         void Remember(const CarryKey& k, ID3D12Resource* res, uint32_t hash, unsigned fmt);
-        bool Recall(const CarryKey& k, CarriedTexture& out); // with a reference the caller releases
+        Recalled Recall(const CarryKey& k, CarriedTexture& out);
         Held Count();
         Swept Sweep(uint64_t now_ms);
 
@@ -91,25 +96,33 @@ private:
     Swept carry_swept_;
     std::atomic<uint64_t> carry_total_textures_{ 0 };
     std::atomic<uint64_t> carry_total_bytes_{ 0 };
+    std::atomic<uint64_t> carry_refused_{ 0 };
+    uint64_t carry_refused_logged_ = 0;
+    uint64_t carry_refused_log_ms_ = 0;
 };
 extern SectionTexturePublisher g_section_textures;
 
-// Debug pipe `texdraws`: the textures draws read at ps-t0..t8, indexed or not, watched by texture hash or all of them
-// for about two frames.
+// Debug pipe `texdraws`: the textures draws read at ps-t0..t8 -- indexed, not indexed or indirect -- watched by
+// texture hash, or every draw for about two frames.
 class TexDrawWatch {
 public:
     WWMI_DEBUG_FN void Note(const DrawArgs& da) WWMI_DEBUG_BODY();
+    // An indexed draw whose vertex shader we never saw: `vs=` is then the pipeline's handle.
+    WWMI_DEBUG_FN void NoteUnknown(reshade::api::command_list* cmd_list, uint32_t index_count) WWMI_DEBUG_BODY();
     WWMI_DEBUG_FN void NoteNonIndexed(reshade::api::command_list* cmd_list, uint32_t vertex_count) WWMI_DEBUG_BODY();
+    WWMI_DEBUG_FN void NoteIndirect(reshade::api::command_list* cmd_list, uint32_t max_commands) WWMI_DEBUG_BODY();
     // texdraws <hash> | all: starts watching; off: stops; nothing: what was found.
     WWMI_DEBUG_FN std::string Command(const std::vector<std::string>& args) WWMI_DEBUG_BODY(return {};);
 
 private:
+    enum class DrawKind : uint8_t { Indexed, NonIndexed, Indirect };
+    static constexpr unsigned kNoTexture = ~0u;
     struct Key {
         uint64_t ps = 0;
         uint64_t vs = 0;
-        unsigned reg = 0;
+        unsigned reg = 0; // kNoTexture: the draw read none
         uint32_t hash = 0;
-        bool indexed = true;
+        DrawKind kind = DrawKind::Indexed;
         bool operator<(const Key& o) const;
     };
     struct Seen {
@@ -120,7 +133,8 @@ private:
         uint32_t format = 0;
         std::vector<std::pair<uint32_t, uint32_t>> frames; // the runs of consecutive frames it was drawn in
     };
-    void Record(reshade::api::command_list* cmd_list, uint64_t vs_hash, uint32_t count, bool indexed);
+    void NoteBound(reshade::api::command_list* cmd_list, uint32_t count, DrawKind kind);
+    void Record(reshade::api::command_list* cmd_list, uint64_t vs_hash, uint32_t count, DrawKind kind);
     std::mutex mutex_;
     std::atomic<bool> on_{ false };
     uint32_t hash_ = 0; // 0 = every texture

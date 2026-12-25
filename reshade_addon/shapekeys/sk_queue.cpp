@@ -7,8 +7,7 @@ ShapekeyQueue g_sk_queue;
 static thread_local unsigned long long t_sk_cur_cs = 0;
 static thread_local unsigned t_sk_cur_tgy = 0;
 static thread_local unsigned t_sk_cur_u0hash = 0;
-static thread_local int t_sk_cur_owner = -1;
-static thread_local uint64_t t_sk_cur_owner_hash = 0;
+static thread_local const SkU0Ident* t_sk_cur_ident = nullptr; // the dispatch's own, for the scope's life
 static thread_local ID3D12Resource* t_sk_cur_inst = nullptr;
 static thread_local unsigned t_q_count = 0;
 static thread_local uint8_t t_q_reason = 0;
@@ -35,6 +34,27 @@ unsigned ShapekeyQueue::TakeOutcome(uint8_t* reason)
     return n;
 }
 
+// The mod a queued list is replayed for: the dispatch's owner, or of several on one mesh the one whose namespace the
+// list's key (`<kind>\<namespace>\<name>`) names. -1 for none.
+static int OwnerOfList(const SkU0Ident& ck, const std::wstring& target)
+{
+    if (!ck.declared) return -1;
+    if (ck.owners.size() == 1) return ck.owner;
+    const size_t at = target.find(L'\\');
+    if (at == std::wstring::npos) return -1;
+    const std::wstring_view key = std::wstring_view(target).substr(at + 1);
+    int best = -1;
+    size_t best_len = 0;
+    for (const int m : ck.owners) {
+        const std::wstring& ns = Mods().At(m).wcl_ns;
+        if (ns.size() <= best_len || key.size() <= ns.size() || key[ns.size()] != L'\\') continue;
+        if (_wcsnicmp(key.data(), ns.c_str(), ns.size()) != 0) continue;
+        best = m;
+        best_len = ns.size();
+    }
+    return best;
+}
+
 void ShapekeyQueue::BeginDispatchScope(uint64_t cs_hash, uint32_t group_count_y, const SkU0Ident& ck)
 {
     t_q_count = 0;
@@ -42,15 +62,18 @@ void ShapekeyQueue::BeginDispatchScope(uint64_t cs_hash, uint32_t group_count_y,
     t_sk_cur_cs = (unsigned long long)cs_hash;
     t_sk_cur_tgy = group_count_y;
     t_sk_cur_u0hash = ck.desc;
-    t_sk_cur_owner = ck.declared ? ck.owner : -1;
-    t_sk_cur_owner_hash =
-        (t_sk_cur_owner >= 0 && t_sk_cur_owner < (int)Mods().Count()) ? Mods().At(t_sk_cur_owner).ns_hash : 0;
+    t_sk_cur_ident = &ck;
     t_sk_cur_inst = ck.inst;
     if (ck.shapekey)
         PortApi::SetTypedObserver(
             [](const PortApi::ObservedCommand& oc, void*) {
                 if (oc.post || oc.kind != PortApi::ObservedCommand::Kind::RunList || !oc.run_explicit) return;
                 std::wstring owner = oc.run_target ? oc.run_target : std::wstring();
+                const int cur_owner = OwnerOfList(*t_sk_cur_ident, owner);
+                const uint64_t cur_owner_hash =
+                    (cur_owner >= 0 && cur_owner < (int)Mods().Count()) ? Mods().At(cur_owner).ns_hash : 0;
+                // WWMI's own list, run by a list of one of several owners.
+                const bool shared_list = t_sk_cur_ident->declared && cur_owner < 0;
                 ShapekeyQueue& q = g_sk_queue;
                 std::lock_guard<std::mutex> l(q.pending_mutex_);
                 const unsigned cur_tgy = t_sk_cur_tgy;
@@ -60,22 +83,19 @@ void ShapekeyQueue::BeginDispatchScope(uint64_t cs_hash, uint32_t group_count_y,
                         if (!t_q_count) t_q_reason = 4;
                         return;
                     } // already queued
-                {
-                    const int cur_owner = t_sk_cur_owner;
-                    for (const auto& e : q.pending_) {
-                        if (e.owner_ns_hash != t_sk_cur_owner_hash || e.inst != cur_inst) continue;
-                        if (!PortApi::ListNests(e.list, oc.run_explicit)) continue;
-                        if (g_debug &&
-                            DiagChanged("SK-NESTED", cur_owner, (unsigned long long)(uintptr_t)oc.run_explicit)) {
-                            logger::write("SK-NESTED: not queuing list %p -- an already queued list (%p) of the "
-                                          "same owner (mod %d) reaches it, so it runs through that one at the drain",
-                                oc.run_explicit, e.list, cur_owner);
-                        }
-                        return;
+                for (const auto& e : q.pending_) {
+                    if ((!shared_list && e.owner_ns_hash != cur_owner_hash) || e.inst != cur_inst) continue;
+                    if (!PortApi::ListNests(e.list, oc.run_explicit)) continue;
+                    if (g_debug &&
+                        DiagChanged("SK-NESTED", cur_owner, (unsigned long long)(uintptr_t)oc.run_explicit)) {
+                        logger::write("SK-NESTED: not queuing list %p -- an already queued list (%p) of the "
+                                      "same owner (mod %d) reaches it, so it runs through that one at the drain",
+                            oc.run_explicit, e.list, cur_owner);
                     }
+                    return;
                 }
                 q.pending_.push_back(SkPendingList{ std::move(owner), oc.run_explicit, t_sk_cur_cs, t_sk_cur_u0hash,
-                    t_sk_cur_tgy, t_sk_cur_owner_hash, cur_inst });
+                    t_sk_cur_tgy, cur_owner_hash, cur_inst });
                 ++t_q_count;
                 t_q_reason = 0; // 0 = queued, which is the success case
             },
@@ -85,6 +105,7 @@ void ShapekeyQueue::BeginDispatchScope(uint64_t cs_hash, uint32_t group_count_y,
 void ShapekeyQueue::EndDispatchScope(bool shapekey)
 {
     if (shapekey) PortApi::SetTypedObserver(nullptr, nullptr);
+    t_sk_cur_ident = nullptr;
 }
 
 std::vector<SkPendingList> ShapekeyQueue::TakeOwnLists(const std::wstring& ns, int mod_id, ID3D12Resource* inst,

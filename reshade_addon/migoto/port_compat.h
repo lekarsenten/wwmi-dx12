@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <string>
 
 // Their global (port_globals.cpp), assigned in AddonInit.
 extern HINSTANCE migoto_handle;
@@ -9,6 +10,7 @@ namespace MigotoPort {
 void SetIniRoot(const wchar_t* dir);
 const wchar_t* IniRoot(); // nullptr when unset
 void MigotoDir(wchar_t* out, unsigned long count);
+std::wstring MigotoDir(); // the same, whatever its length
 }
 
 inline DWORD PortRealGetModuleFileNameW(HMODULE h, wchar_t* buf, DWORD n)

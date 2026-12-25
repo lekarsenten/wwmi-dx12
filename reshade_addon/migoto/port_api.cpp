@@ -81,6 +81,7 @@ static void NotifyParse(std::chrono::steady_clock::time_point parse_start)
 {
     if (!G->gConfigInitialized && G->gSkipEarlyIncludesLoad) return;
     FiltersParsed();
+    ShaderRegexParsed();
     g_last_parse_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - parse_start).count();
     if (g_parse_observer) g_parse_observer(g_parse_observer_user);
@@ -240,6 +241,12 @@ DrawListScope::~DrawListScope()
     MigotoPort::BridgePop();
 }
 
+bool DrawListScope::Undrawn() const
+{
+    const MigotoPort::Dx12Bridge* const b = MigotoPort::BridgeScope();
+    return b && b->game.undrawn;
+}
+
 void DrawListScope::Targets(DXGI_FORMAT rt_format, DXGI_FORMAT ds_format)
 {
     MigotoPort::BridgeSetTargets(rt_format, ds_format);
@@ -255,16 +262,18 @@ bool DrawListScope::BackBuffer(ID3D12Resource* game_rt0)
 
 void DrawListScope::Inherit(bool (*descriptor)(void*, char, char, unsigned, unsigned, D3D12_CPU_DESCRIPTOR_HANDLE),
     void (*publish_srv)(void*, char, unsigned), ID3D12PipelineState* (*pipeline)(void*, const MigotoPort::ModPipeline&),
-    void* user)
+    bool (*vertex_registers)(void*, std::vector<MigotoPort::GameRegister>&), void* user)
 {
     std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
     MigotoPort::GameBindings g;
     g.descriptor = descriptor;
     g.publish_srv = publish_srv;
     g.pipeline = pipeline;
+    g.vertex_registers = vertex_registers;
     g.user = user;
     g.srv_gen = MigotoPort::SrvWriteGen();
     g.cb_gen = MigotoPort::CbWriteGen();
+    g.ia_gen = MigotoPort::IaWriteGen();
     MigotoPort::BridgeSetGameBindings(g);
 }
 

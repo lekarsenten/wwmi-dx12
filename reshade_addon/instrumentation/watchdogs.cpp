@@ -100,15 +100,13 @@ void Watchdogs::DumpDeviceRemoval(ID3D12Device* d3d, HRESULT rr)
     if (!logger::enabled(1)) logger::set_level(1);
     KeepLog();
     logger::report("*** DEVICE REMOVED: hr=%08x %s  frame=%llu", (unsigned)rr, what, (unsigned long long)g_frame_id);
-    if (!dred_armed_)
-        logger::report("  DRED was off, so where the GPU stopped is not recorded: debug = 2 in wwmi_dx12.ini (overlay "
-                       "A2) records it from the next start");
     IbHash::LogInflight("device removed");
     g_debug_layer.Drain("at removal");
     ID3D12DeviceRemovedExtendedData* dred = nullptr;
     if (SUCCEEDED(d3d->QueryInterface(IID_PPV_ARGS(&dred))) && dred) {
         ID3D12DeviceRemovedExtendedData1* dred1 = nullptr;
         D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 bc1{};
+        int nodes = 0;
         const bool have1 = SUCCEEDED(dred->QueryInterface(IID_PPV_ARGS(&dred1))) && dred1 &&
             SUCCEEDED(dred1->GetAutoBreadcrumbsOutput1(&bc1));
         if (have1) {
@@ -139,10 +137,14 @@ void Watchdogs::DumpDeviceRemoval(ID3D12Device* d3d, HRESULT rr)
                         logger::report("      marker op %u%s: '%S'", c[k].BreadcrumbIndex,
                             c[k].BreadcrumbIndex > done ? " (after the fault)" : "",
                             c[k].pContextString ? c[k].pContextString : L"");
-                    if (!cn) logger::report("      no markers on this list (nothing of ours, no claimed draw)");
+                    if (!cn)
+                        logger::report(RemovalPin::MarkersOn()
+                                ? "      no markers on this list (nothing of ours, no claimed draw)"
+                                : "      no markers on this list (markers need a debug build with the debug log "
+                                  "on: whether it holds commands of ours is not recorded)");
                 }
             }
-            if (!n) logger::report("  DRED: no breadcrumb nodes");
+            nodes = n;
         }
         if (dred1) dred1->Release();
         D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT bc{};
@@ -164,8 +166,12 @@ void Watchdogs::DumpDeviceRemoval(ID3D12Device* d3d, HRESULT rr)
                     logger::report("      faulting op index %u = D3D12_AUTO_BREADCRUMB_OP %d", done,
                         (int)node->pCommandHistory[done]);
             }
-            if (!n) logger::report("  DRED: no breadcrumb nodes");
+            nodes = n;
         }
+        if (!nodes)
+            logger::report(dred_armed_ ? "  DRED: no breadcrumb nodes"
+                                       : "  DRED was off, so where the GPU stopped is not recorded: debug = 2 in "
+                                         "wwmi_dx12.ini (overlay A2) records it from the next start");
         D3D12_DRED_PAGE_FAULT_OUTPUT pf{};
         const HRESULT pfhr = dred->GetPageFaultAllocationOutput(&pf);
         if (FAILED(pfhr) || !pf.PageFaultVA)

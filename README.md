@@ -21,8 +21,8 @@ engine with the game in **DirectX 12**, on the WWMI folder and mods you already 
   the match is learned there and kept
 - **Meshes** - mesh replacement on merged skeletons; several mods on one mesh (a body mod and a face mod)
   all draw, as on DX11
-- **UI mods** - loading screens, team-screen backgrounds and portraits, skills-tab art, icons, cards and
-  menus, with their hotkeys, timers and screen flags
+- **UI mods** - loading screens, team-screen backgrounds and portraits, skills-tab art, icons, cards,
+  menus and mouse cursors, with their hotkeys, timers and screen flags
 - **Texture filters** - mods made with WWMI 1.2.2's texture method, which pick the game's textures by how
   they look (`[Filter]` sections with `match_dhash`), get their textures as on DX11 (window option, on by
   default)
@@ -36,8 +36,8 @@ engine with the game in **DirectX 12**, on the WWMI folder and mods you already 
 - **Matcap shader mods** - oil, wet and shine effects work on DX12, those made with KatTheDev's KatFXMatcap
   in particular; they can follow rain and water (beta)
 - **Decensor**
-- **Hide UID** - your player number hidden at the bottom right, in the Esc menu and in the Friends list
-  (window option, off by default)
+- **Hide UID** - your player number hidden at the bottom right, in the Esc menu, in the Friends list and in
+  cutscenes (window option, off by default)
 - **Frame generation** - modded characters and generated frames together
 - **Mod logic** - hosts the XXMI fork of 3dmigoto: a mod's ini logic, toggles and keys run as written
 - **Same WWMI, same mods** - your WWMI and `Mods` folders as they are, nested folders included, nothing
@@ -122,20 +122,20 @@ Hover over a setting in the window for more about it, where available.
 | Disable addon (F6) | all mod work off, to compare |
 | Debug log | Off, On, or On with GPU crash details. On writes `<Win64>\wwmi_dx12_addon.log`. With GPU crash details, a GPU crash also names where the GPU stopped: that costs some performance and starts with the next game start. Off by default, saved to `wwmi_dx12.ini` |
 | Decensor | saved to `wwmi_dx12.ini` |
-| Hide UID, coordinates and time | hides your player number (bottom right, Esc menu, Friends list) and the coordinates and time (bottom left); off by default, saved to `wwmi_dx12.ini` |
+| Hide UID, coordinates and time | hides your player number (bottom right, Esc menu, Friends list, in-engine cutscenes and dialogues) and the coordinates and time (bottom left); off by default, saved to `wwmi_dx12.ini` |
 | Hide character outlines | the game's outline around characters, modded ones too, not drawn; off by default, saved to `wwmi_dx12.ini` |
-| Load mod textures in the background | on (default): no stutter, textures pop in a moment later. Off: textures from the first frame, after a short pause |
+| Load mod textures and shaders in the background | on (default): no stutter when a mod appears; its textures and changed shaders show a moment later. Off: they show from the first frame, after a short pause |
 | Mod texture budget | Balanced (default): mod textures stay within the video memory the game leaves free, and a share of it stays free for the game first (the next row); when it runs short, those not on screen go to a lower size, the least used first, then out, and come back when shown again. Mods first: the same, without that share. A size (1024, 512, 256 or 128 MB) also caps each mod, for cards with little video memory. Original never changes a texture. Saved to `wwmi_dx12.ini` |
 | Vanilla share of video memory | shown with Balanced: the share kept free for the game's own textures and buffers, 10 to 80 %, 50 by default. Saved to `wwmi_dx12.ini` |
 | Mod textures follow the game's distance sizes | experimental, off by default: where the game draws a character's own texture at a lower size, as it does further from the camera, the mod's texture goes down as many sizes, and back up with the game's. Saves video memory. Needs Balanced, Mods first or a size above. Saved to `wwmi_dx12.ini` |
 | Match textures by look | on by default (see Texture matches); saved to `wwmi_dx12.ini` |
 | Texture match cache | on by default; off: no texture matches are learned, read or saved (see Texture matches) |
 | Mod buffers in video memory | on by default (faster); saved to `wwmi_dx12.ini` |
-| DX11 shape keys: use this game's batch sizes | on by default: faces of mods with batched shape keys (eyes, mouth, expressions) move as on DX11; off: the numbers in the mod's ini. Saved to `wwmi_dx12.ini` |
 | dHash texture filters (WWMI 1.2.2) | on by default: mods made with WWMI 1.2.2's texture filters get their textures; off: those mods keep the game's textures. Saved to `wwmi_dx12.ini` |
 | Background work at low priority | on by default: shader patching, texture matching and the outline check give way to the game's threads, for fewer stutters when new enemies or effects appear; their results arrive a little later. Saved to `wwmi_dx12.ini` |
 | Clear caches at next launch | rebuilds saved shader patches and the texture matches learned in play; the shipped matches are taken in again. Try it if mods look wrong after an update |
 | Matcap mods follow rain and water (Beta features) | beta, off by default: matcap mods (oil, wet looks) show only in rain and while moving through water or floating, and fade out after. Weather transition (1 to 180 s, 60 by default) sets how long the look takes to come with rain and to go. Saved to `wwmi_dx12.ini` |
+| Mods that change game shaders (Beta features) | in progress, off by default: applies mods that change the game's own shaders (ShaderRegex). Turn it on at your own risk; it can cost some FPS. Saved to `wwmi_dx12.ini` |
 | Take back wrong texture matches named by the addon's update | on by default: texture matches that earlier shipped matches put in your cache, and that this release names as wrong, are taken out; a backup is kept. Off: at the next game start the cache goes back to how it was before. Saved to `wwmi_dx12.ini` |
 | Reload mods (F10) | reads every mod's ini again, after adding or changing a mod |
 | Performance monitor | what the add-on costs in processor and graphics card time, live |

@@ -37,20 +37,23 @@ const wchar_t* IniRoot()
 
 void MigotoDir(wchar_t* out, unsigned long count)
 {
-    if (!out || !count) return;
-    if (const wchar_t* root = IniRoot()) {
-        wcsncpy_s(out, count, root, _TRUNCATE);
-        return;
+    if (out && count) wcsncpy_s(out, count, MigotoDir().c_str(), _TRUNCATE);
+}
+
+std::wstring MigotoDir()
+{
+    if (const wchar_t* root = IniRoot()) return root;
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = PortRealGetModuleFileNameW(migoto_handle, path.data(), (DWORD)path.size());
+        if (!n) return {};
+        if (n < path.size()) {
+            path.resize(n);
+            break;
+        }
+        path.resize(path.size() * 2);
     }
-    if (!PortRealGetModuleFileNameW(migoto_handle, out, count)) {
-        out[0] = 0;
-        return;
-    }
-    wchar_t* slash = wcsrchr(out, L'\\');
-    if (slash)
-        slash[1] = 0;
-    else
-        out[0] = 0;
+    return path.substr(0, path.rfind(L'\\') + 1);
 }
 
 } // namespace MigotoPort

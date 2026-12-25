@@ -7,7 +7,9 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 #include "../addon/addon.h"
+#include "../core/gpu_progress.h"
 
 #ifdef WWMI_DEBUG
 namespace {
@@ -63,10 +65,13 @@ ShardedMap<const void*, Tally> g_tally; // by native list; an entry lives one re
 struct Ref {
     const void* list;
     uint32_t frame;
-    uint64_t exec_seq_then;
     const char* what;
+    bool executed = false; // the recording that named it has been submitted
+    const void* queue = nullptr; // where that submission went
+    uint64_t signalled = 0; // GpuSignalled() just before it: the next value covers it on a fenced queue
 };
 std::unordered_map<const void*, Ref> g_refs;
+std::unordered_map<const void*, std::vector<const void*>> g_refs_unexecuted; // by native list: named, not submitted
 struct LastExec {
     uint32_t frame;
     uint64_t seq;
@@ -155,6 +160,11 @@ void CheckLocked(ID3D12Device* dev, const char* where)
 
 namespace RemovalPin {
 
+bool MarkersOn()
+{
+    return g_debug;
+}
+
 void Mark(const void* native_list, const char* what)
 {
     if (!g_debug || !native_list || !what) return;
@@ -182,6 +192,8 @@ void OnReset(const void* native_list)
 {
     if (!g_debug || !native_list) return;
     g_tally.erase(native_list);
+    std::lock_guard<std::mutex> l(g_mtx);
+    g_refs_unexecuted.erase(native_list); // that recording is gone unsubmitted
 }
 
 void OnClose(const void* native_list)
@@ -205,10 +217,11 @@ void Refs(const void* native_list, const void* resource, const char* what)
             else
                 ++it;
     }
-    g_refs[resource] = Ref{ native_list, g_frame_id, g_seq, what ? what : "" };
+    g_refs[resource] = Ref{ native_list, g_frame_id, what ? what : "" };
+    g_refs_unexecuted[native_list].push_back(resource);
 }
 
-void OnDestroyResource(const void* resource)
+void OnDestroyResource(const void* resource, const char* by)
 {
     if (!g_debug || !resource) return;
     std::lock_guard<std::mutex> l(g_mtx);
@@ -218,15 +231,20 @@ void OnDestroyResource(const void* resource)
     g_refs.erase(it);
     const uint32_t age = g_frame_id - r.frame;
     if (age > 8u) return; // executed and retired long ago: not a hazard
-    auto le = g_last_exec.find(r.list);
-    const bool executed = le != g_last_exec.end() && le->second.frame >= r.frame;
-    logger::write("REMOVAL-PIN: DEAD-REF %p destroyed by the game %u frame(s) after we named it (%s) on list %p, "
+    const char* gpu = !r.executed ? "has NOT executed since"
+        : !GpuFencesQueue(static_cast<const ID3D12CommandQueue*>(r.queue))
+        ? "HAS executed since, on a queue we do not fence (GPU may still be on it)"
+        : GpuPassed(r.signalled + 2)  ? "HAS executed since and the GPU has finished it"
+        : !GpuPassed(r.signalled + 1) ? "HAS executed since and the GPU has NOT finished it"
+                                      : "HAS executed since and the GPU has finished it unless a fence signal raced its "
+                                        "submission";
+    logger::write("REMOVAL-PIN: DEAD-REF %p destroyed by %s %u frame(s) after we named it (%s) on list %p, "
                   "which %s -- the kernel rejects a submission naming a freed allocation (INVALID_CALL, no breadcrumb)",
-        resource, age, r.what, r.list,
-        executed ? "HAS executed since (GPU may still be on it)" : "has NOT executed since");
+        resource, by, age, r.what, r.list, gpu);
 }
 
-void OnExecute(ID3D12Device* dev, const void* native_list, int list_type, int queue_type, const char* who)
+void OnExecute(
+    ID3D12Device* dev, const void* queue, const void* native_list, int list_type, int queue_type, const char* who)
 {
     if (!g_debug) return;
     std::lock_guard<std::mutex> l(g_mtx);
@@ -234,6 +252,17 @@ void OnExecute(ID3D12Device* dev, const void* native_list, int list_type, int qu
     const uint64_t seq = ++g_seq; // sequenced before the slot: newest = ring[(seq - 1) % cap]
     Fill(g_ring[(seq - 1) % kRing], seq, native_list, list_type, queue_type, who);
     g_last_exec[native_list] = LastExec{ g_frame_id, seq };
+    auto un = g_refs_unexecuted.find(native_list);
+    if (un == g_refs_unexecuted.end()) return;
+    const uint64_t signalled = GpuSignalled();
+    for (const void* res : un->second) {
+        auto it = g_refs.find(res);
+        if (it == g_refs.end() || it->second.list != native_list || it->second.executed) continue;
+        it->second.executed = true;
+        it->second.queue = queue;
+        it->second.signalled = signalled;
+    }
+    g_refs_unexecuted.erase(un);
 }
 
 void DumpOnStall(unsigned long stalled_tid)
@@ -251,6 +280,10 @@ void DumpOnStall(unsigned long stalled_tid)
 void Describe(const void* native_list, char* out, size_t cap)
 {
     if (!out || !cap) return;
+    if (!g_debug) {
+        snprintf(out, cap, "whether it holds commands of ours is not recorded (the debug log is off)");
+        return;
+    }
     std::lock_guard<std::mutex> l(g_mtx);
     const unsigned rn = g_seq < kRing ? (unsigned)g_seq : kRing;
     for (unsigned i = 0; i < rn; ++i) {

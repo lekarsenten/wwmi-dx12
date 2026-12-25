@@ -50,6 +50,10 @@ unsigned CallNumber();
 bool TextureDHash(ID3D12Resource* res, unsigned mip, unsigned view_format, uint64_t* out);
 // After a parse of the mod tree, under the engine lock: whether it loaded a [Filter].
 void FiltersParsed();
+// After a parse of the mod tree, under the engine lock: the [ShaderRegex*] groups, copied for ShaderRegexSelect.
+void ShaderRegexParsed();
+// The text a [ShaderRegex*] pattern was compiled from (port_globals.cpp), for as long as its code lives.
+bool ShaderRegexPatternText(const void* code, std::string* out);
 
 // Every variable's value, the ini params and each custom shader's runs this frame, put back after a run that is to
 // leave none of its writes (port_vars.cpp). Caller holds the engine lock across both.

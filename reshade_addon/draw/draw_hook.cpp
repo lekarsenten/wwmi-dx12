@@ -5,7 +5,6 @@
 #include "../mods/character_recognition.h"
 #include "../mods/component_table.h"
 #include "../mods/game_cb_reader.h"
-#include "../mods/layout_registry.h"
 #include "draw_context.h"
 #include "draw_parts.h"
 #include "draw_sectex.h"
@@ -19,11 +18,16 @@
 #include "../migoto/frame_analysis_driver.h"
 #include "../migoto/port_api.h"
 #include "../hooks/cmd_bind_hooks.h"
+#include "../hooks/command_list_registry.h"
+#include "../hooks/compute_restore.h"
+#include "../migoto/dx12_bridge.h" // g_touched_compute_root
 #include "../hooks/pipeline_registry.h"
 #include "../hud/outline_hide.h"
 #include "../addon/settings.h"
 #include "../mods/mod_set.h"
-#include "../rabbitfx/weather_follow.h"
+#include <algorithm>
+#include <memory>
+#include <mutex>
 
 DrawToggles g_draw_toggles;
 DrawStats g_draw_stats;
@@ -45,24 +49,96 @@ bool HideOutlineDraw(command_list* cmd_list)
     return drop;
 }
 
-static void NoteRippleDraw(command_list* cmd_list)
-{
-    if (!g_settings.match_weather) return;
-    const uint64_t pso = g_command_lists.Gfx(cmd_list).gfx_pso;
-    if (!pso || pso != g_weather.RipplePso()) return;
-    RegBind rb;
-    g_layouts.WithRegMap(g_command_lists.GfxLayout(cmd_list), [&](const LayoutRegMap& m) {
-        rb = m.b_ps[WeatherFollow::kRippleCb];
-    });
-    if (rb.param >= 64 || rb.is_table) return;
-    const RootCbvBind& b = g_command_lists.Cbv(cmd_list).binds[rb.param];
-    float rows[WeatherFollow::kRippleRows][4];
-    if (!b.res || !b.va ||
-        g_game_cbs.Snapshot(b.res, b.va + WeatherFollow::kRippleFirstRow * 16ull, reinterpret_cast<uint8_t*>(rows),
-            sizeof rows) < sizeof rows)
-        return;
-    g_weather.NoteRipple(rows);
+#ifdef WWMI_DEBUG
+namespace {
+std::mutex s_hide_vs_mtx;
+std::vector<std::unique_ptr<const std::vector<uint64_t>>> s_hide_vs_kept;
+std::atomic<const std::vector<uint64_t>*> s_hide_vs{ nullptr };
+std::atomic<uint64_t> s_hide_vs_dropped{ 0 };
 }
+
+uint64_t DrawVsOrPso(command_list* cmd_list)
+{
+    uint64_t vs_hash = 0;
+    cmd_list->get_private_data(s_iid_vs_hash, &vs_hash);
+    return vs_hash ? vs_hash : g_command_lists.Gfx(cmd_list).gfx_pso;
+}
+
+bool HideVsSetDraw(command_list* cmd_list)
+{
+    const std::vector<uint64_t>* set = s_hide_vs.load(std::memory_order_acquire);
+    if (!set) return false;
+    const uint64_t id = DrawVsOrPso(cmd_list);
+    if (!id || !std::binary_search(set->begin(), set->end(), id)) return false;
+    s_hide_vs_dropped.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+std::string HideVsSetCommand(const std::vector<std::string>& args)
+{
+    std::lock_guard l(s_hide_vs_mtx);
+    const std::vector<uint64_t>* now = s_hide_vs.load(std::memory_order_acquire);
+    if (args.empty())
+        return "hiding " + std::to_string(now ? now->size() : 0) + " vertex shaders, " +
+            std::to_string(s_hide_vs_dropped.load()) + " game draws dropped since the last hidevs";
+    if (args.size() == 1 && args[0] == "off") {
+        s_hide_vs.store(nullptr, std::memory_order_release);
+        logger::write("HIDEVS off (%llu game draws dropped)", (unsigned long long)s_hide_vs_dropped.load());
+        s_hide_vs_dropped.store(0);
+        return "off";
+    }
+    auto set = std::make_unique<std::vector<uint64_t>>();
+    for (const std::string& a : args) {
+        char* end = nullptr;
+        const uint64_t h = _strtoui64(a.c_str(), &end, 16);
+        if (!h || !end || *end) return "ERR not a vertex shader hash: " + a;
+        set->push_back(h);
+    }
+    std::sort(set->begin(), set->end());
+    set->erase(std::unique(set->begin(), set->end()), set->end());
+    const uint64_t dropped = s_hide_vs_dropped.exchange(0);
+    s_hide_vs.store(set.get(), std::memory_order_release);
+    std::string list;
+    for (uint64_t h : *set) {
+        char b[20];
+        std::snprintf(b, sizeof b, " %016llx", (unsigned long long)h);
+        list += b;
+    }
+    logger::write("HIDEVS %zu vertex shaders (%llu game draws dropped under the previous set):%s", set->size(),
+        (unsigned long long)dropped, list.c_str());
+    const size_t n = set->size();
+    s_hide_vs_kept.push_back(std::move(set));
+    return "hiding " + std::to_string(n) + " vertex shaders";
+}
+#endif
+
+// The game's compute bindings, put back as the hook returns if our work on this draw replaced them.
+class GameComputeScope {
+public:
+    GameComputeScope(command_list* cmd_list, ID3D12GraphicsCommandList* cl)
+        : cmd_list_(cmd_list),
+          cl_(cl)
+    {
+        MigotoPort::g_touched_compute_root = false;
+        MigotoPort::g_touched_compute_tables = false;
+    }
+    ~GameComputeScope()
+    {
+        if (!MigotoPort::g_touched_compute_root && !MigotoPort::g_touched_compute_tables) return;
+        CmdBlock* const b = g_command_lists.Block(cmd_list_);
+        if (!b) return;
+        if (MigotoPort::g_touched_compute_root)
+            RestoreGameComputeRoot(*b, cl_);
+        else
+            RestoreGameComputeTables(*b, cl_);
+    }
+    GameComputeScope(const GameComputeScope&) = delete;
+    GameComputeScope& operator=(const GameComputeScope&) = delete;
+
+private:
+    command_list* cmd_list_;
+    ID3D12GraphicsCommandList* cl_;
+};
 
 bool on_draw_indexed_body(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
     int32_t vertex_offset, uint32_t first_instance)
@@ -72,7 +148,10 @@ bool on_draw_indexed_body(command_list* cmd_list, uint32_t index_count, uint32_t
     MigotoPort::FrameAnalysisDrawScope fa_scope;
     uint64_t vs_hash = 0;
     cmd_list->get_private_data(s_iid_vs_hash, &vs_hash);
-    if (!vs_hash) return false;
+    if (!vs_hash) {
+        g_tex_draw_watch.NoteUnknown(cmd_list, index_count);
+        return false;
+    }
     if (g_draw_toggles.hide_vs_hash && vs_hash == g_draw_toggles.hide_vs_hash) {
         t_x23_hidden = 1;
         return true;
@@ -80,6 +159,7 @@ bool on_draw_indexed_body(command_list* cmd_list, uint32_t index_count, uint32_t
 
     auto* d3d12_cl = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
     if (!d3d12_cl) return false;
+    const GameComputeScope game_compute(cmd_list, d3d12_cl);
     PortApi::NextDrawCall();
     const CmdRT draw_rt = g_command_lists.Rt(cmd_list); // stable for this draw: only the game's bind hook writes it
     DrawContext ctx{ DrawArgs{ cmd_list, d3d12_cl, index_count, instance_count, first_index, vertex_offset,
@@ -94,7 +174,6 @@ bool on_draw_indexed_body(command_list* cmd_list, uint32_t index_count, uint32_t
     g_section_textures.CarryPsReads(args);
     g_tex_draw_watch.Note(args);
     g_cb_rows.NoteDraw(cmd_list);
-    NoteRippleDraw(cmd_list);
 
     if (index_count >= 256 && logger::enabled(3)) { // feeds only the SEEDHB trace line
         uint64_t hbvb0 = 0;

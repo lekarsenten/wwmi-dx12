@@ -276,7 +276,7 @@ void PushGameConstantBufferRecord(
 }
 
 void PushGameConstantBuffer(char stage, unsigned slot, ID3D12Resource* res, unsigned long long gpu_va,
-    unsigned dx11_byte_width, unsigned copy)
+    unsigned dx11_byte_width, unsigned copy, bool exact_width)
 {
     std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
     if (!g_loaded) return;
@@ -318,6 +318,7 @@ void PushGameConstantBuffer(char stage, unsigned slot, ID3D12Resource* res, unsi
     MigotoPort::BindSlot(w->dx12, res); // re-point it at what the game has bound NOW
     w->gpu_va = (D3D12_GPU_VIRTUAL_ADDRESS)gpu_va; // the window into the ring, not the ring
     w->desc = GameConstantBufferDesc(dx11_byte_width);
+    w->exact_width = exact_width && dx11_byte_width;
 
     const unsigned hash = GameConstantBufferHash(dx11_byte_width);
     RegisterGameBuffer(w, hash);

@@ -10,6 +10,7 @@
 #include "hooks/pipeline_registry.h"
 #include "hooks/cmd_bind_hooks.h"
 #include "hooks/command_list_registry.h"
+#include "hooks/compute_restore.h"
 #include "hooks/rt_block_hooks.h"
 #include "hooks/resource_tracker.h"
 #include "dispatch/dispatch_parts.h"
@@ -17,6 +18,9 @@
 #include "instrumentation/watchdogs.h"
 #include "instrumentation/debug_pipe.h"
 #include "rabbitfx/rfx_patch.h" // RfxPatchWorker::Stop
+#include "rabbitfx/mod_pso_worker.h"
+#include "rabbitfx/regex_patch.h"
+#include "rabbitfx/regex_shaders.h"
 #include "hud/outline_hide.h"
 #include "textures/tex_hooks.h"
 #include "textures/tex_look_worker.h"
@@ -67,12 +71,15 @@ static void on_destroy_swapchain(swapchain*, bool resize)
     PortApi::SaveSettingsOnExit();
 }
 
-static void on_destroy_device(device*)
+// Everything that works beside the game: some of it creates pipelines on the device.
+static void StopWorkers()
 {
-    g_watchdogs.Stop();
-    g_rfx_patch.Stop(); // it creates PSOs on this device
+    g_rfx_patch.Stop();
+    g_mod_pso_worker.Stop();
+    g_regex_shaders.Stop();
+    g_regex_patch.Stop();
     g_outline_hide.Stop();
-    g_descriptors.UnwatchAll();
+    g_descriptors.UnwatchAll(); // a live heap's release must not call into this DLL once it is unmapped
     g_tex_look_worker.Stop();
     g_tex_crawl.FlushIfQuiet(0);
     g_tex_lod.OnExit();
@@ -80,6 +87,12 @@ static void on_destroy_device(device*)
     g_tex_defer.Stop();
     g_tex_gc.Stop();
     g_tex_replace.Stop();
+}
+
+static void on_destroy_device(device*)
+{
+    g_watchdogs.Stop();
+    StopWorkers();
     PortApi::SaveSettingsOnExit();
 }
 
@@ -98,7 +111,7 @@ static bool on_draw_guarded(command_list* cmd_list, uint32_t vertex_count)
     WWMI_GUARD_BEGIN("on_draw")
     g_tex_draw_watch.NoteNonIndexed(cmd_list, vertex_count);
     g_section_textures.NoteNamedRefTextures(cmd_list);
-    return false;
+    return HideVsSetDraw(cmd_list);
     WWMI_GUARD_END(false)
 }
 
@@ -106,6 +119,25 @@ static bool on_draw(command_list* cmd_list, uint32_t vertex_count, uint32_t, uin
 {
     if (g_addon.disabled) return false;
     return on_draw_guarded(cmd_list, vertex_count);
+}
+
+static bool on_indirect_guarded(command_list* cmd_list, uint32_t max_commands)
+{
+    WWMI_GUARD_BEGIN("on_indirect")
+    g_dispatch_watch.NoteIndirect(cmd_list);
+    if (g_command_lists.Gfx(cmd_list).last == CmdState::Bound::Graphics) {
+        g_tex_draw_watch.NoteIndirect(cmd_list, max_commands);
+        return HideVsSetDraw(cmd_list);
+    }
+    NoteGameCompute(cmd_list, "ExecuteIndirect");
+    return false;
+    WWMI_GUARD_END(false)
+}
+
+static bool on_indirect(command_list* cmd_list, indirect_command, resource, uint64_t, uint32_t max_commands, uint32_t)
+{
+    if (g_addon.disabled) return false;
+    return on_indirect_guarded(cmd_list, max_commands);
 }
 #endif
 
@@ -171,7 +203,11 @@ static bool on_draw_indexed_guarded(command_list* cmd_list, uint32_t index_count
 {
     WWMI_GUARD_BEGIN("on_draw_indexed")
     return on_draw_indexed_body(cmd_list, index_count, instance_count, first_index, vertex_offset, first_instance) ||
-        HideOutlineDraw(cmd_list);
+        HideOutlineDraw(cmd_list)
+#ifdef WWMI_DEBUG
+        || HideVsSetDraw(cmd_list)
+#endif
+        ;
     WWMI_GUARD_END(false) // false = let the game draw its own geometry for this call
 }
 
@@ -249,8 +285,9 @@ static void SetupDirectories()
     if (g_settings.Int(L"clear_cache", 0) != 0) {
         unsigned shaders = 0;
         WIN32_FIND_DATAW fd;
-        const HANDLE h = FindFirstFileW((g_addon.shader_cache_dir + L"\\*.rfx*").c_str(), &fd);
-        if (h != INVALID_HANDLE_VALUE) {
+        for (const wchar_t* const kind : { L"\\*.rfx*", L"\\*.rgx*" }) {
+            const HANDLE h = FindFirstFileW((g_addon.shader_cache_dir + kind).c_str(), &fd);
+            if (h == INVALID_HANDLE_VALUE) continue;
             do {
                 if (DeleteFileW((g_addon.shader_cache_dir + L"\\" + fd.cFileName).c_str())) ++shaders;
             } while (FindNextFileW(h, &fd));
@@ -335,6 +372,7 @@ static void RegisterEvents()
     reshade::register_event<reshade::addon_event::draw_indexed>(OWN_DEVICE(HP(draw_indexed)));
 #ifdef WWMI_DEBUG
     reshade::register_event<reshade::addon_event::draw>(OWN_DEVICE(&on_draw));
+    reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OWN_DEVICE(&on_indirect));
 #endif
     reshade::register_event<reshade::addon_event::dispatch>(OWN_DEVICE(HP(dispatch)));
     reshade::register_event<reshade::addon_event::present>(OWN_DEVICE(HP(present)));
@@ -488,18 +526,21 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE)
             g_addon.reshade_api, (unsigned)RESHADE_API_VERSION);
 
     MigotoPort::g_buffers_in_vram = g_settings.Int(L"buffers_in_vram", 1) != 0;
+#ifdef WWMI_DEBUG
     g_sk_toggles.game_batches = g_settings.Int(L"shapekey_game_batches", 1) != 0;
+#endif
     g_tex_toggles.dhash_filters = g_settings.Int(L"texture_filters", 1) != 0;
     PortApi::SetTextureDHash(&TexDHashLookup, &TexDHashMips);
+    PortApi::EnableShaderRegex(g_settings.shader_regex);
     ::logger::write(
         "Config: decensor=%d hide_uid=%d hide_char_outlines=%d lod_resemblance=%d lod_cache=%d seed_retractions=%d "
         "buffers_in_vram=%d tex_mod_budget=%s tex_distance=%d shapekey_game_batches=%d texture_filters=%d "
-        "workers_low_priority=%d",
+        "workers_low_priority=%d shader_regex=%d",
         (int)g_settings.decensor, (int)g_settings.hide_uid, (int)g_settings.hide_char_outlines,
         (int)g_settings.texlod_resemblance, (int)g_settings.texlod_cache, (int)g_settings.seed_retractions,
         (int)MigotoPort::g_buffers_in_vram,
         TexBudgetName(g_settings.tex_mod_budget), (int)g_settings.tex_distance, (int)g_sk_toggles.game_batches,
-        (int)g_tex_toggles.dhash_filters, (int)g_settings.workers_low_priority);
+        (int)g_tex_toggles.dhash_filters, (int)g_settings.workers_low_priority, (int)g_settings.shader_regex);
     g_tex_defer.Start();
     if (g_settings.dx12_debug_layer) EnableDebugLayer();
     ::logger::write("Config: debug=%d (diagnostics %s)", g_settings.debug, g_debug ? "ON" : "off");
@@ -519,16 +560,7 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
     PortApi::SaveSettingsOnExit();
     g_watchdogs.Stop(); // no thread of this DLL may outlive its mapping
     DebugPipe::Shutdown();
-    g_rfx_patch.Stop();
-    g_outline_hide.Stop();
-    g_descriptors.UnwatchAll(); // a live heap's release must not call into this DLL once it is unmapped
-    g_tex_look_worker.Stop();
-    g_tex_crawl.FlushIfQuiet(0);
-    g_tex_lod.OnExit();
-    g_tex_look.OnExit();
-    g_tex_defer.Stop();
-    g_tex_gc.Stop();
-    g_tex_replace.Stop();
+    StopWorkers();
     CrashHandler::Uninstall(); // the process's previous filter comes back before this code is unmapped
     reshade::unregister_addon(addon_module);
 }

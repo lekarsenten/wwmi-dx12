@@ -83,20 +83,11 @@ void CacheStore(uint64_t ps_key, uint64_t src_hash, size_t src_size, const RfxPa
 {
     if (g_addon.shader_cache_dir.empty()) return;
     CreateDirectoryW(g_addon.shader_cache_dir.c_str(), nullptr);
-    const std::wstring path = CachePath(ps_key);
-    const std::wstring tmp = path + L".tmp";
-    const HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return;
     const uint32_t extra = (uint32_t)(p.opacity.size() * sizeof(RfxOpacitySite));
     const CacheHdr h{ kCacheMagic, WWMI_RFX_SRC_HASH, src_hash, (uint32_t)src_size, (uint32_t)p.code.size(), p.max_reg,
         p.has_glow ? 1u : 0u, extra, p.has_matcap ? 1u : 0u };
-    DWORD wr = 0;
-    bool ok = WriteFile(f, &h, sizeof h, &wr, nullptr) && wr == sizeof h;
-    if (ok && !p.code.empty())
-        ok = WriteFile(f, p.code.data(), (DWORD)p.code.size(), &wr, nullptr) && wr == p.code.size();
-    if (ok && extra) ok = WriteFile(f, p.opacity.data(), extra, &wr, nullptr) && wr == extra;
-    CloseHandle(f);
-    if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp.c_str());
+    WwmiReplaceFile(
+        CachePath(ps_key), { { &h, sizeof h }, { p.code.data(), p.code.size() }, { p.opacity.data(), extra } });
 }
 
 #ifdef WWMI_DEBUG

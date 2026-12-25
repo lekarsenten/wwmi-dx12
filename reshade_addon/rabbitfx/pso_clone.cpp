@@ -267,7 +267,7 @@ void PsoCloneTable::Store(
     if (!DeepCopySubobjects(subobject_count, subobjects, c) || c.blend_idx < 0) return;
     g_patched_ps.Forget(pso_handle);
     std::lock_guard l(mutex_);
-    // A handle already here is a recycled one whose destroy we did not see: the new PSO replaces it.
+    // A handle already here: two threads were handed the same living PSO at once.
     if (auto old = clones_.find(pso_handle); old != clones_.end()) {
         bytes_ -= CloneBytes(old->second);
         clones_.erase(old);

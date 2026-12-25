@@ -1,6 +1,8 @@
 #pragma once
 // THE DRAW PATH -- every indexed draw the game issues, and the mod geometry put in its place.
 #include <cstdint>
+#include <string>
+#include <vector>
 #include <reshade.hpp>
 
 extern thread_local uint8_t t_x23_claimed;
@@ -16,3 +18,11 @@ bool on_draw_indexed_body(reshade::api::command_list* cmd_list, uint32_t index_c
 // A6: the bound pipeline draws a character's outline and has no stand-in (OutlineHide), so the game's own draw is to be
 // dropped, after the mods' sections for it have run (as 3DMigoto's handling = skip).
 bool HideOutlineDraw(reshade::api::command_list* cmd_list);
+#ifdef WWMI_DEBUG
+// The bound vertex shader's hash, or the pipeline's handle when we never saw its code.
+uint64_t DrawVsOrPso(reshade::api::command_list* cmd_list);
+// K7 `hidevs`: the game's own draws (indexed, not indexed, indirect) whose DrawVsOrPso is in the set are dropped;
+// a mod's draws are not.
+bool HideVsSetDraw(reshade::api::command_list* cmd_list);
+std::string HideVsSetCommand(const std::vector<std::string>& args);
+#endif

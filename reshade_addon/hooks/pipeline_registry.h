@@ -9,22 +9,50 @@
 #include <vector>
 #include <reshade.hpp>
 #include "dxil_psv.h"
+#include "../core/handle_table.h"
 
 // What the two creation hooks cost since the last take: calls and the time spent in them, all threads summed.
 struct PipelineHookStats {
     uint64_t created;
+    uint64_t again; // of those, pipelines already on record: the game was handed a living one
     uint64_t created_us;
     uint64_t created_max_us;
     uint64_t destroyed;
     uint64_t destroyed_us;
 };
 
-// Every PSO the game made, by handle: its shader hashes, what its shaders read, its cull mode, and the variants
+// The constant buffers a shader declares in space 0 and their sizes.
+struct CbSizes {
+    struct One {
+        uint32_t reg = 0;
+        uint32_t bytes = 0;
+        bool operator==(const One&) const = default;
+    };
+    std::vector<One> all; // by register
+    uint32_t operator[](uint32_t reg) const // 0 = not declared
+    {
+        for (const One& o : all)
+            if (o.reg == reg) return o.bytes;
+        return 0;
+    }
+    void Set(uint32_t reg, uint32_t bytes)
+    {
+        auto at = all.begin();
+        while (at != all.end() && at->reg < reg) ++at;
+        if (at != all.end() && at->reg == reg)
+            at->bytes = bytes;
+        else
+            all.insert(at, { reg, bytes });
+    }
+    bool operator==(const CbSizes&) const = default;
+};
+
+// Every PSO the game made, by handle: its shader hashes, what its shaders read, and the variants
 // of it the add-on builds (decensor, UID cut). The handle table is lock-free for the bind hook's path.
 class PipelineRegistry {
 public:
     // The shader hashes of a PSO (vs or cs, ps, gs; 0 = none), read without a lock -- the bind hook's path.
-    void BoundHashes(uint64_t pso, uint64_t* vs_or_cs, uint64_t* ps, uint64_t* gs);
+    bool BoundHashes(uint64_t pso, uint64_t* vs_or_cs, uint64_t* ps, uint64_t* gs); // true: a compute pipeline
     // The PSO's decensor-only variant, lock-free; 0 = none (yet), or its pixel shader has not drawn a character.
     // The first ask queues the build.
     uint64_t DecensorVariant(reshade::api::device* dev, uint64_t pso);
@@ -52,10 +80,8 @@ public:
     DxilSrvRegs SrvRegs(uint64_t pso, char stage);
     bool VsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& bytes);
     bool PsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& bytes);
-    // All of a stage's ('v' or 'p') at once: b0..b15, 0 = not declared.
-    bool CbufferBytes(uint64_t pso, char stage, std::array<uint32_t, 16>& bytes);
-    // The PSO's rasterizer cull mode, recorded at creation for every PSO; false when it stated none.
-    bool CullMode(uint64_t pso, reshade::api::cull_mode* out);
+    // All of a stage's ('v' or 'p') at once; null when its shader could not be read. Never freed.
+    const CbSizes* Cbuffers(uint64_t pso, char stage);
     PipelineHookStats TakeStats();
 
     // The creation hooks' work: the PSO's shaders registered and read, its record made; and unmade. A pipeline the
@@ -70,22 +96,20 @@ private:
     struct Facts {
         DxilSrvRegs ps_srv;
         DxilSrvRegs vs_srv;
-        std::array<uint32_t, 16> vs_cb{};
-        std::array<uint32_t, 16> ps_cb{};
-        reshade::api::cull_mode cull = reshade::api::cull_mode::none;
+        CbSizes vs_cb;
+        CbSizes ps_cb;
         bool ps_srv_ok = false;
         bool vs_srv_ok = false;
         bool vs_cb_ok = false;
         bool ps_cb_ok = false;
-        bool cull_ok = false;
         bool operator==(const Facts& o) const;
         uint64_t Hash() const;
     };
     struct Slot {
-        std::atomic<uint64_t> key{ 0 };
         std::atomic<uint64_t> vc{ 0 };
         std::atomic<uint64_t> ps{ 0 };
         std::atomic<uint64_t> gs{ 0 };
+        std::atomic<bool> compute{ false }; // vc is a compute shader's
         std::atomic<uint64_t> dc{ 0 }; // 0 = not asked, 1 = asked / none, else the decensor variant
         std::atomic<uint64_t> psr{ ~0ull }; // PsReadMask
         std::atomic<bool> text{ false }; // its PS draws UI text
@@ -97,23 +121,14 @@ private:
         std::atomic<bool> outline{ false }; // it draws a character's outline
         std::atomic<uint64_t> stand_in{ 0 }; // as dc, the pipeline bound in an outline pipeline's place
         std::atomic<const Facts*> facts{ nullptr };
+        std::atomic<bool> known{ false }; // the record is complete and its pipeline alive: set last, cleared by Forget
     };
-    struct Tab {
-        uint32_t cap;
-        Slot* e;
-    };
-    static uint32_t Hash(uint64_t key, uint32_t cap);
-    static Slot* FindIn(const Tab* t, uint64_t key);
-    static Slot* PutIn(Tab* t, uint64_t key);
-    Slot* SlotOf(uint64_t key, bool create);
     bool CharacterPs(Slot* s, uint64_t ps);
     void MarkCharacterPs(Slot* s, const char* why);
     const Facts* FactsOf(uint64_t pso);
     const Facts* Intern(const Facts& f);
 
-    std::atomic<Tab*> tab_{ new Tab{ 1u << 16, new Slot[1u << 16] } };
-    std::mutex add_;
-    uint32_t used_ = 0; // under add_
+    HandleTable<Slot> slots_; // by pipeline handle; the runtime recycles handles
     std::mutex char_ps_mutex_;
     std::unordered_set<uint64_t> char_ps_; // under char_ps_mutex_
     std::atomic<uint32_t> char_ps_gen_{ 0 };
@@ -121,6 +136,7 @@ private:
     std::unordered_map<uint64_t, std::vector<std::unique_ptr<Facts>>> facts_; // by Facts::Hash
     std::mutex il_seen_mutex_;
     std::atomic<uint64_t> init_n_{ 0 };
+    std::atomic<uint64_t> again_n_{ 0 };
     std::atomic<uint64_t> init_us_{ 0 };
     std::atomic<uint64_t> init_max_us_{ 0 };
     std::atomic<uint64_t> destroy_n_{ 0 };

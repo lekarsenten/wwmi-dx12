@@ -1,7 +1,10 @@
 #include "pso_variant.h"
+#include "mod_pso_worker.h"
 #include "pso_clone.h"
 #include "rfx_patched_ps.h"
 #include "rfx_toggles.h"
+#include "../addon/settings.h"
+#include "../draw/game_vs_draw.h"
 #include "../core/log.h"
 #include "../core/fnv.h"
 #include "../migoto/dx12_bridge.h" // ModPipeline
@@ -10,6 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <sstream>
+#include <wrl/client.h>
 
 using namespace reshade::api;
 
@@ -336,20 +340,12 @@ ID3D12PipelineState* PsoVariantCache::InputLayout(reshade::api::device* dev, uin
     return variant;
 }
 
-ID3D12PipelineState* PsoVariantCache::ModShaders(device* dev, uint64_t src_pso, const MigotoPort::ModPipeline& mp)
+// `subs`: the source's subobjects, changed to what is asked for. Null and `why` set: not made.
+static ID3D12PipelineState* MakeMod(device* dev, uint64_t src_pso, std::vector<pipeline_subobject>& subs,
+    const MigotoPort::ModPipeline& mp, const char* where)
 {
-    if (!dev || !src_pso || !mp.root_signature || !mp.code[0]) return nullptr;
-    const uint64_t key = src_pso ^ (mp.key * 0x9E3779B97F4A7C15ULL);
-    {
-        std::lock_guard l(mod_mutex_);
-        if (auto it = mod_.find(key); it != mod_.end()) return it->second.pso;
-    }
-
-    pipeline_layout layout = {};
-    std::vector<pipeline_subobject> subs;
-    int bidx = -1;
-    const char* why = nullptr;
-    if (!g_pso_clones.Shallow(src_pso, layout, subs, bidx)) why = "no clone of this PSO (created before the addon)";
+    const char* why = subs.empty() ? "no clone of this PSO (created before the addon)" : nullptr;
+    std::shared_ptr<const std::vector<uint8_t>> rebuilt_ps;
     static const pipeline_subobject_type kStage[5] = { pipeline_subobject_type::vertex_shader,
         pipeline_subobject_type::hull_shader, pipeline_subobject_type::domain_shader,
         pipeline_subobject_type::geometry_shader, pipeline_subobject_type::pixel_shader };
@@ -357,7 +353,35 @@ ID3D12PipelineState* PsoVariantCache::ModShaders(device* dev, uint64_t src_pso, 
     for (int i = 0; !why && i < 5; ++i) {
         const int at = FindSubobject(subs, kStage[i]);
         const bool game_has = at >= 0 && subs[at].data && static_cast<const shader_desc*>(subs[at].data)->code_size;
-        if (mp.code[i]) {
+        if (mp.game_shaders) {
+            if (i == 4 && mp.code[4]) {
+                sd[4].code = mp.code[4];
+                sd[4].code_size = mp.code_size[4];
+                if (at >= 0)
+                    subs[at] = { kStage[4], 1, &sd[4] };
+                else
+                    subs.push_back({ kStage[4], 1, &sd[4] });
+            }
+        } else if (i == 0 && !mp.code[0]) {
+            if (!game_has) why = "the game's draw has no vertex shader for the list's pixel shader";
+        } else if (i == 4 && mp.ps_source) {
+            const int vat = FindSubobject(subs, kStage[0]);
+            const shader_desc* vs = vat >= 0 ? static_cast<const shader_desc*>(subs[vat].data) : nullptr;
+            const shader_desc* gps = game_has ? static_cast<const shader_desc*>(subs[at].data) : nullptr;
+            if (vs && vs->code_size)
+                rebuilt_ps = g_game_vs_draws.Pixel(mp.ps_source, Fnv1a64(mp.code[4], mp.code_size[4]), vs->code,
+                    vs->code_size, gps ? gps->code : nullptr, gps ? gps->code_size : 0);
+            if (!rebuilt_ps) {
+                why = "the list's pixel shader could not be built for the game's vertex shader";
+            } else {
+                sd[4].code = rebuilt_ps->data();
+                sd[4].code_size = rebuilt_ps->size();
+                if (at >= 0)
+                    subs[at] = { kStage[4], 1, &sd[4] };
+                else
+                    subs.push_back({ kStage[4], 1, &sd[4] });
+            }
+        } else if (mp.code[i]) {
             sd[i].code = mp.code[i];
             sd[i].code_size = mp.code_size[i];
             if (at >= 0)
@@ -464,20 +488,128 @@ ID3D12PipelineState* PsoVariantCache::ModShaders(device* dev, uint64_t src_pso, 
             why = "create_pipeline failed";
         ms = logger::ms_since(t0);
     }
+    logger::write(
+        "MODPSO variant src=%llx vs=%zu%s ps=%zu gs=%zu blend=%s raster=%s depth=%s layout=%u targets=%s -> %s%s, "
+        "built %s in %.1f ms",
+        (unsigned long long)src_pso, mp.code_size[0],
+        mp.game_shaders ? (mp.code[4] ? " (the game's shaders, ps patched by [ShaderRegex*])" : " (the game's shaders)")
+        : mp.ps_source  ? " (the game's; ps rebuilt as DXIL for it)"
+                        : "",
+        mp.code_size[4], mp.code_size[3], mp.blend ? "list" : "game",
+        mp.raster ? "list" : "game", mp.depth ? "list" : "game", mp.layout_count, mp.own_targets ? "list" : "game",
+        variant ? "OK" : "NONE: ", variant ? "" : why, where, ms);
+    return variant;
+}
+
+// What a draw asked for, owned: its pointers are gone by the time the worker gets to it.
+struct PsoVariantCache::ModJob {
+    device* dev = nullptr;
+    uint64_t src = 0;
+    uint64_t key = 0;
+    uint64_t ticket = 0;
+    PsoClone clone;
+    MigotoPort::ModPipeline mp; // points into what follows
+    CodeBlob code[5]; // by stage, as mp.code
+    std::wstring ps_source;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+    D3D11_BLEND_DESC blend = {};
+    D3D11_RASTERIZER_DESC raster = {};
+    D3D11_DEPTH_STENCIL_DESC depth = {};
+    std::vector<D3D12_INPUT_ELEMENT_DESC> layout;
+    std::vector<std::string> semantics;
+};
+
+std::shared_ptr<PsoVariantCache::ModJob> PsoVariantCache::CopyMod(
+    device* dev, uint64_t src_pso, uint64_t key, uint64_t ticket, const MigotoPort::ModPipeline& mp)
+{
+    auto job = std::make_shared<ModJob>();
+    job->dev = dev;
+    job->src = src_pso;
+    job->key = key;
+    job->ticket = ticket;
+    if (!g_pso_clones.DeepCopy(src_pso, job->clone)) job->clone.subs.clear();
+    job->mp = mp;
+    for (size_t i = 0; i < std::size(job->code); ++i) {
+        if (!mp.code[i]) continue;
+        job->code[i] = g_shader_code.Pooled(mp.code[i], mp.code_size[i]);
+        job->mp.code[i] = job->code[i]->data();
+    }
+    if (mp.ps_source) {
+        job->ps_source = mp.ps_source;
+        job->mp.ps_source = job->ps_source.c_str();
+    }
+    job->root = mp.root_signature;
+    if (mp.blend) {
+        job->blend = *mp.blend;
+        job->mp.blend = &job->blend;
+    }
+    if (mp.raster) {
+        job->raster = *mp.raster;
+        job->mp.raster = &job->raster;
+    }
+    if (mp.depth) {
+        job->depth = *mp.depth;
+        job->mp.depth = &job->depth;
+    }
+    if (mp.layout) {
+        job->layout.assign(mp.layout, mp.layout + mp.layout_count);
+        for (const D3D12_INPUT_ELEMENT_DESC& e : job->layout) job->semantics.emplace_back(e.SemanticName);
+        for (size_t i = 0; i < job->layout.size(); ++i) job->layout[i].SemanticName = job->semantics[i].c_str();
+        job->mp.layout = job->layout.data();
+    }
+    return job;
+}
+
+void PsoVariantCache::BuildMod(ModJob& job)
+{
+    ID3D12PipelineState* const variant = MakeMod(job.dev, job.src, job.clone.subs, job.mp,
+        g_settings.background_loading ? "by the worker" : "on the drawing thread");
     {
         std::lock_guard l(mod_mutex_);
-        if (auto it = mod_.find(key); it != mod_.end()) {
-            if (variant) dev->destroy_pipeline(pipeline{ reinterpret_cast<uint64_t>(variant) });
-            return it->second.pso;
+        const auto it = mod_pending_.find(job.key);
+        if (it != mod_pending_.end() && it->second.ticket == job.ticket) {
+            mod_pending_.erase(it);
+            mod_[job.key] = PsoVariant{ job.src, variant };
+            return;
         }
-        mod_[key] = PsoVariant{ src_pso, variant };
     }
-    logger::write(
-        "MODPSO variant src=%llx vs=%zu ps=%zu gs=%zu blend=%s raster=%s depth=%s layout=%u targets=%s -> %s%s, "
-        "built on the drawing thread in %.1f ms",
-        (unsigned long long)src_pso, mp.code_size[0], mp.code_size[4], mp.code_size[3], mp.blend ? "list" : "game",
-        mp.raster ? "list" : "game", mp.depth ? "list" : "game", mp.layout_count, mp.own_targets ? "list" : "game",
-        variant ? "OK" : "NONE: ", variant ? "" : why, ms);
+    if (variant) job.dev->destroy_pipeline(pipeline{ reinterpret_cast<uint64_t>(variant) }); // its source is gone
+}
+
+ID3D12PipelineState* PsoVariantCache::ModShaders(device* dev, uint64_t src_pso, const MigotoPort::ModPipeline& mp)
+{
+    if (!dev || !src_pso || !mp.root_signature || (!mp.code[0] && !mp.ps_source && !mp.game_shaders)) return nullptr;
+    uint64_t key = src_pso ^ (mp.key * 0x9E3779B97F4A7C15ULL);
+    if (mp.ps_source) key ^= (uint64_t)g_game_vs_draws.GetProbe() * 0xD6E8FEB86659FD93ULL;
+    const bool by_worker = mp.ps_source || mp.game_shaders;
+    uint64_t ticket = 0;
+    {
+        std::lock_guard l(mod_mutex_);
+        if (auto it = mod_.find(key); it != mod_.end()) return it->second.pso;
+        if (by_worker) {
+            if (!mod_pending_.try_emplace(key, ModPending{ src_pso, mod_tickets_ + 1 }).second) return nullptr;
+            ticket = ++mod_tickets_;
+        }
+    }
+    if (by_worker) {
+        const std::shared_ptr<ModJob> job = CopyMod(dev, src_pso, key, ticket, mp);
+        g_mod_pso_worker.Do([this, job] { BuildMod(*job); });
+        std::lock_guard l(mod_mutex_);
+        const auto it = mod_.find(key);
+        return it == mod_.end() ? nullptr : it->second.pso;
+    }
+
+    pipeline_layout layout = {};
+    std::vector<pipeline_subobject> subs;
+    int bidx = -1;
+    if (!g_pso_clones.Shallow(src_pso, layout, subs, bidx)) subs.clear();
+    ID3D12PipelineState* const variant = MakeMod(dev, src_pso, subs, mp, "on the drawing thread");
+    std::lock_guard l(mod_mutex_);
+    if (auto it = mod_.find(key); it != mod_.end()) {
+        if (variant) dev->destroy_pipeline(pipeline{ reinterpret_cast<uint64_t>(variant) });
+        return it->second.pso;
+    }
+    mod_[key] = PsoVariant{ src_pso, variant };
     return variant;
 }
 
@@ -505,6 +637,7 @@ void PsoVariantCache::ForgetSource(uint64_t src_pso, std::vector<ID3D12PipelineS
         }
     }
     std::lock_guard l(mod_mutex_);
+    std::erase_if(mod_pending_, [src_pso](const auto& p) { return p.second.src == src_pso; });
     for (auto it = mod_.begin(); it != mod_.end();) {
         if (it->second.src == src_pso) {
             if (it->second.pso) dead.push_back(it->second.pso);

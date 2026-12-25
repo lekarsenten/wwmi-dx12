@@ -9,9 +9,11 @@
 #include "../addon/addon.h"
 #include "../shapekeys/sk_toggles.h"
 #include "../hooks/cmd_bind_hooks.h"
+#include "../hooks/compute_restore.h"
 #include "../migoto/frame_analysis_driver.h"
 #include "../instrumentation/draw_dump_publish.h"
 #include "../mods/mod_set.h"
+#include "../rabbitfx/weather_follow.h"
 
 DispatchToggles g_dispatch_toggles;
 
@@ -20,11 +22,16 @@ bool on_dispatch(command_list* cmd_list, uint32_t group_count_x, uint32_t group_
     PROF(PROF_Dispatch);
     if (g_addon.disabled || !g_addon.is_dx12) return false;
     if (g_command_lists.Bypassed(cmd_list)) return false;
+#ifdef WWMI_DEBUG
+    NoteGameCompute(cmd_list, "Dispatch");
+    g_dispatch_watch.NoteDirect(cmd_list, group_count_x * group_count_y * group_count_z);
+#endif
     MigotoPort::FrameAnalysisDrawScope
         fa_scope; // see on_draw_indexed_body: g_fa_mtx first, one hook at a time while armed
     uint64_t cs_hash = 0;
     cmd_list->get_private_data(s_iid_cs_hash, &cs_hash);
     if (!cs_hash) return false;
+    g_weather.NoteDispatch(cs_hash, group_count_x * group_count_y * group_count_z);
     ModSetScope set_scope(cmd_list);
     GpuBracket _gt((ID3D12GraphicsCommandList*)cmd_list->get_native(), GT_DispatchHook);
     const DispatchArgs da{ cmd_list, cs_hash, group_count_x, group_count_y, group_count_z };

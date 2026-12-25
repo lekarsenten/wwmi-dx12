@@ -13,6 +13,7 @@
 #include "../core/log.h"
 #include "../core/d3d12_barrier.h"
 #include "../core/frame_clock.h"
+#include "../core/game_residency.h"
 #include <algorithm>
 #include <cstdio>
 #include <map>
@@ -682,6 +683,15 @@ bool Record(ID3D12GraphicsCommandList* cl)
         j.vb->Release();
         return false;
     }
+    if (!g_game_residency.Keep(g_addon.d3d12_device, j.ib) || !g_game_residency.Keep(g_addon.d3d12_device, j.vb)) {
+        {
+            std::unique_lock l(g_mtx);
+            g_small_queued.erase(j.vb_va); // asked again at its next draw
+        }
+        j.ib->Release();
+        j.vb->Release();
+        return false;
+    }
     const D3D12_RESOURCE_STATES ib_st = SrvStateOf(j.ib);
     const D3D12_RESOURCE_STATES vb_st = SrvStateOf(j.vb);
     const bool ib_tr =
@@ -735,6 +745,21 @@ void Submitted(ID3D12Fence* fence, uint64_t value)
     if (!g_inflight) return;
     g_fence = fence; // read the result once this value passes
     g_inflight_fv = value;
+}
+
+void NotSubmitted()
+{
+    Job j;
+    {
+        std::unique_lock l(g_mtx);
+        if (!g_recorded) return;
+        g_recorded = false;
+        g_inflight = false;
+        g_inflight_stale = false;
+        j = g_inflight_job;
+    }
+    j.ib->Release();
+    j.vb->Release();
 }
 
 void LogInflight(const char* why)

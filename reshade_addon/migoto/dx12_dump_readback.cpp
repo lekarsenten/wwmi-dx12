@@ -38,6 +38,7 @@
 #include "../core/d3d12_buffer.h"
 #include "../core/d3d12_barrier.h"
 #include "../core/gpu_queue.h"
+#include "../core/game_residency.h"
 
 #include <atomic>
 #include <mutex>
@@ -262,6 +263,7 @@ void PreDrainFlush()
                 if (any) break;
                 continue;
             }
+            if (!IsBackBuffer(res) && !g_game_residency.Keep(b.device, res)) continue;
             fp.Offset = base;
 
             D3D12_TEXTURE_COPY_LOCATION dst{};

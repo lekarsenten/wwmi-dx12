@@ -32,6 +32,7 @@ acdbc2eb5667920a 9229defdb21bc702 4705b82b
 b7a5e04c8976e36c ed4fe222718a4497 9bb8b247
 b826509beb913abd 021a95efb2428e47 4705b82b
 12024730d153ee73 30ab50e715dce218  # a character's second-form trigger: the body PS in that state (game 3.8; was ba57f3dd0e35591c)
+ef6cd6bd4c5f5e5c 30ab50e715dce218  # a character's second-form trigger; game 4.0, draws the same mesh part and pass as 12024730d153ee73
 bbc26190cc602dcd e04f4df80ee6b0ab 4705b82b
 c1a7f1fec51b482f 7a8396180d416117  # ShapeKeyMultiplierCS
 c25a524f85c96991 988584455271f23c 4705b82b
@@ -61,3 +62,56 @@ dab4964c78a19d4b a4a939baec7ca47d 79d7f632  # a character G-buffer VS, paired by
 e34699d7161dfe64 a4a939baec7ca47d 79d7f632  # a character G-buffer VS, paired by a live alias test (textures right), not against DX11
 eaaca655056002d6 a4a939baec7ca47d 79d7f632  # a character G-buffer VS, paired by a live alias test (textures right), not against DX11
 eb9733e0e9ef377a a4a939baec7ca47d 79d7f632  # a character G-buffer VS, paired by a live alias test (textures right), not against DX11
+a4bda28ca4575504 decc9040553d796f 4705b82b  # game 4.0, same code as 1bfe73a3f6e98784
+40d785b712be7eb0 018830d8f88cfdcd 4705b82b  # game 4.0, same code as 358afe1e111e0be3
+1e6fbb663280bdb0 409aa7c153800294  # the UI image PS: loading-screen art, team-screen backgrounds; game 4.0, same code as 7762dc8aebf81a28
+c1e908d624b7dab7 a871010e6667ca6b  # the UI card PS: trophy cards, gallery tiles; game 4.0, same code as 9527b5b5efb2c4ad
+3e2894352c3f888a eae976f7a348fab4  # a team-screen portrait effect PS; game 4.0, same code as e42be69a6f03fb16
+a0e97cfc865bb9b4 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 22dc88df42e703e7
+c8489024ad57ca95 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 22dc88df42e703e7
+d5aee4f26d934530 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 22dc88df42e703e7
+8d72c4e50c916227 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 22dc88df42e703e7
+602e797e64188202 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 2d66bc51a519f387
+eade6391d7d3dd0e a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 2d66bc51a519f387
+b42f8c3fae133518 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 2fae9a2afa0d02be
+18e0b5714480b894 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 491348905efb8c6e
+2ba7300f70236c44 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 491348905efb8c6e
+884f744cd3ac8806 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 491348905efb8c6e
+fb09e854e50d3a28 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 491348905efb8c6e
+6a3324b011178f8b a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 55113c4cade48902
+8c08a4a2ead0c6c0 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 55113c4cade48902
+c5e038686a3b0f84 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 55113c4cade48902
+92a1f032b7170247 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as c3785b119458f608
+09f3c726bedacd83 44dd4e301b7419f1 4705b82b  # game 4.0, draws the same mesh part and pass as ef83c8375370ab33
+17984b83f8ece73c c2100982fc1c6597 4705b82b  # game 4.0, draws the same mesh part and pass as 0df3f9ce82501da5
+802a1402454cbf84 6e25bfc4ac027787 4705b82b  # game 4.0, draws the same mesh part and pass as 79a6646ab434e980
+83e5e25231cd3eb1 021a95efb2428e47 4705b82b  # game 4.0, draws the same mesh part and pass as b826509beb913abd
+c9bb763a12799a19 8303f2e4316ea323 4705b82b  # game 4.0, draws the same mesh part and pass as 84b0f43f66ca302a
+62861eed72daa147 9061d137d16120bc 4705b82b  # game 4.0, draws the same mesh part and pass as 39e6e132b4644a72
+1b329cfcb581200d 5616e4de7d4e70ef 4705b82b  # game 4.0, draws the same mesh part and pass as 9c845019c158accb
+d945f6a8e8f688af e04f4df80ee6b0ab 4705b82b  # game 4.0, draws the same mesh part and pass as bbc26190cc602dcd
+7b65ea1fbfbc40fa ca5945e8252b7fd6 4705b82b  # game 4.0, draws the same mesh part and pass as 5481990fe80dfbd6
+ba1a61aa3a71e74d 2dddc238cb406189 4705b82b  # game 4.0, draws the same mesh part and pass as 0bc7e97815b28c05
+bc2237211101fb63 570da8e1d7efcfe5 4705b82b  # game 4.0, draws the same mesh part and pass as 08001730990397d5
+b35f1c8f170cf3c7 9229defdb21bc702 4705b82b  # game 4.0, draws the same mesh part and pass as acdbc2eb5667920a
+b71347cb9e131372 988584455271f23c 4705b82b  # game 4.0, draws the same mesh part and pass as c25a524f85c96991
+63b6b853cbee7013 a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 58b0996a3e115b88
+74a114d2d487e6ce a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as 58b0996a3e115b88
+4eafdce73b4c5ecd a4a939baec7ca47d 79d7f632  # a character G-buffer VS; game 4.0, same code as be6164a31a213cdc
+6d828eaa38663d7e eae976f7a348fab4  # the team-screen portrait PS; game 4.0
+8060e28036a50da4 eae976f7a348fab4  # a second team-screen portrait PS; game 4.0
+4a900f7e8e520748 a9bb5ca5cb1eed12  # a team-screen UI PS that reads its background at t3; game 4.0
+f7d57dd836c71fb4 7c3e66c56e1cc6e2 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+99837e9488973233 7a10160244479f47 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+a4ad767811c53e06 36d48ffb28e1fbbc 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+17c2984eddf6125e 1e794dcf5731a209 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+4117b376834b5e32 ed4fe222718a4497 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+7c970daddfa445b0 fa9e4d98ed0a570e 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+8e262c6ddaad6989 a631401e3c9999ba 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+1512beac8d73f913 5ab7ac922f96721c 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+77a4fdba226b4cfe f35f3c3bee94bffd 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+7eec0dc3eb4e241d d48d170d6141a746 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+e39cc1583f6ece5d ad7b9e289219ae07 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+8388621d07292338 a78dd405366b5fbd 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+ef040fc9eac3f147 cd6ca96a2be39199 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader
+ffc4b60042975961 771bab790440e485 9bb8b247  # game 4.0, draws the same mesh part and pass as the DX11 shader

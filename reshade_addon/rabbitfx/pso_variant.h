@@ -2,6 +2,7 @@
 #include <reshade.hpp>
 #include <d3d12.h>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -30,11 +31,21 @@ public:
         const struct D3D11_INPUT_ELEMENT_DESC* elements, uint32_t count, bool decensor, bool rfx, bool matcap = false);
     // The source with a list's own shaders and root signature in place of its own, and the blend, rasterizer, depth,
     // input layout and targets a [CustomShader] set in place of the source's (MigotoPort::GameBindings::pipeline).
+    // With the game's vertex shader kept (ps_source, game_shaders) the worker makes it (ModPsoWorker): null until then.
     ID3D12PipelineState* ModShaders(reshade::api::device* dev, uint64_t src_pso, const MigotoPort::ModPipeline& mp);
     // The source's variants leave the tables; the caller destroys them.
     void ForgetSource(uint64_t src_pso, std::vector<ID3D12PipelineState*>& dead);
 
 private:
+    struct ModJob;
+    struct ModPending {
+        uint64_t src = 0;
+        uint64_t ticket = 0; // the job's: a source destroyed and made anew at the same address is another one
+    };
+    static std::shared_ptr<ModJob> CopyMod(
+        reshade::api::device* dev, uint64_t src_pso, uint64_t key, uint64_t ticket, const MigotoPort::ModPipeline& mp);
+    void BuildMod(ModJob& job);
+
     std::mutex blend_mutex_;
     std::unordered_map<uint64_t, PsoVariant> blend_; // (src^blendkey) -> variant
     // Sources whose clone was missing when a variant was asked for, logged once each (under the blend mutex).
@@ -43,5 +54,7 @@ private:
     std::unordered_map<uint64_t, PsoVariant> layout_; // (src^layoutkey) -> variant; pso nullptr = could not be made
     std::mutex mod_mutex_;
     std::unordered_map<uint64_t, PsoVariant> mod_; // (src^ModPipeline::key) -> variant; pso nullptr = could not be made
+    std::unordered_map<uint64_t, ModPending> mod_pending_; // the same key: the worker's, not made yet
+    uint64_t mod_tickets_ = 0;
 };
 extern PsoVariantCache g_pso_variants;

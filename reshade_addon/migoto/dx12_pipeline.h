@@ -101,11 +101,13 @@ struct PipeState {
     ID3D11Buffer* vb[kMaxVB] = {};
     UINT vb_stride[kMaxVB] = {};
     UINT vb_offset[kMaxVB] = {};
+    uint32_t vb_gen[kMaxVB] = {};
     UINT num_vb = 0;
     ShimVbRecord shim_vb[kMaxVB] = {}; // what we wrote to the real list; see above
     ID3D11Buffer* ib = nullptr;
     DXGI_FORMAT ib_format = DXGI_FORMAT_UNKNOWN;
     UINT ib_offset = 0;
+    uint32_t ib_gen = 0;
     ID3D11InputLayout* layout = nullptr;
     LayoutOverride layout_override;
     D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
@@ -124,6 +126,12 @@ struct PipeState {
 
 PipeState& State();
 
+// A slot written (its counter `gen`) after `since`: the counters wrap, so by signed difference.
+inline bool SetSince(uint32_t gen, uint32_t since)
+{
+    return (int32_t)(gen - since) > 0;
+}
+
 typedef void (*ModDrawFn)(unsigned count, unsigned start, int base_vertex, unsigned instances, unsigned start_instance,
     bool indexed, void* user);
 void SetModDrawCallback(ModDrawFn fn, void* user);
@@ -134,6 +142,8 @@ bool IssueDispatch(UINT x, UINT y, UINT z);
 
 void ArmPresentDrawProbe(int frames);
 bool PresentDrawProbeArmed();
+enum class GameVsDrawMode { Ours, GameAll, GameRootSig };
+void SetGameVsDrawMode(GameVsDrawMode mode);
 void PresentDrawProbeFrameDone();
 unsigned long long OwnListDrawsIssued();
 

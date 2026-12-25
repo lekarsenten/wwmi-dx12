@@ -62,17 +62,51 @@ struct RegBind {
     uint32_t offset = 0; // descriptor offset WITHIN the table (0 for a root/push descriptor)
     bool is_table = false; // false = root descriptor (read from root[].va / CommandListRegistry::Cbv), true = table
 };
+// The registers of one kind a root signature declares, by range. Where two ranges declare a register, the first wins.
+class RegFile {
+public:
+    void Declare(uint32_t first, uint32_t count, const RegBind& at) { ranges_.push_back({ first, count, at }); }
+    RegBind operator[](uint32_t reg) const // param 0xFF: not declared
+    {
+        for (const Range& r : ranges_)
+            if (reg - r.first < r.count) return r.At(reg - r.first);
+        return {};
+    }
+    void CopyTo(RegBind* out, uint32_t n) const // registers 0..n-1
+    {
+        for (uint32_t i = 0; i < n; ++i) out[i] = {};
+        for (auto r = ranges_.rbegin(); r != ranges_.rend(); ++r)
+            for (uint32_t k = 0; r->first < n && k < r->count && k < n - r->first; ++k) out[r->first + k] = r->At(k);
+    }
+    template <class F> void ForEach(F f) const // f(register, RegBind), each declared one
+    {
+        for (const Range& r : ranges_)
+            for (uint32_t k = 0; k < r.count; ++k) {
+                const RegBind b = (*this)[r.first + k];
+                if (b.param == r.at.param && b.offset == r.At(k).offset) f(r.first + k, b);
+            }
+    }
+
+private:
+    struct Range {
+        uint32_t first;
+        uint32_t count;
+        RegBind at; // of `first`
+        RegBind At(uint32_t k) const { return { at.param, at.is_table ? at.offset + k : at.offset, at.is_table }; }
+    };
+    std::vector<Range> ranges_;
+};
 struct LayoutRegMap {
-    RegBind t_cs[RegisterFileWidth(TargetClass::ShaderResource)];
-    RegBind u_cs[RegisterFileWidth(TargetClass::UnorderedAccessView)];
-    RegBind b_cs[RegisterFileWidth(TargetClass::ConstantBuffer)]; // compute-visible
-    RegBind t_gfx[RegisterFileWidth(TargetClass::ShaderResource)];
-    RegBind u_gfx[RegisterFileWidth(TargetClass::UnorderedAccessView)];
-    RegBind b_gfx[RegisterFileWidth(TargetClass::ConstantBuffer)]; // graphics-visible (vs/ps/...)
-    RegBind t_vs[RegisterFileWidth(TargetClass::ShaderResource)];
-    RegBind t_ps[RegisterFileWidth(TargetClass::ShaderResource)]; // per stage: the frame dump's vs-tN / ps-tN
-    RegBind b_vs[RegisterFileWidth(TargetClass::ConstantBuffer)]; // per stage: the game declares one root
-    RegBind b_ps[RegisterFileWidth(TargetClass::ConstantBuffer)];
+    RegFile t_cs;
+    RegFile u_cs;
+    RegFile b_cs; // compute-visible
+    RegFile t_gfx;
+    RegFile u_gfx;
+    RegFile b_gfx; // graphics-visible (vs/ps/...)
+    RegFile t_vs;
+    RegFile t_ps; // per stage: the frame dump's vs-tN / ps-tN
+    RegFile b_vs; // per stage: the game declares one root
+    RegFile b_ps;
     bool built = false;
 };
 

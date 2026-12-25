@@ -272,9 +272,9 @@ void FrameStepper::Step(command_queue* queue, swapchain* sc, bool at_present)
     } // GPU IB-hash anchor: hash queued char IBs (bounded, cached) -- needed in prod too
     DebugPipe::RunQueued();
     g_tex_ref_take.Tick();
+    if (g_diag_arms.dump_shaders_requested.exchange(false)) g_shader_capture.Dump();
     if (g_debug) {
         PROF(PROF_DiagPresent);
-        if (g_diag_arms.dump_shaders_requested.exchange(false)) g_shader_capture.Dump();
         g_shader_capture.DiffTick();
         g_diag_arms.Tick();
         g_uav_stalker.ForgetCharVbs();

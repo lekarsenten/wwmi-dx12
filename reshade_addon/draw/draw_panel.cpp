@@ -160,6 +160,10 @@ void DrawInjectionPanel()
     NCheckbox("B20",
         "One merged skeleton per copy of a character drawn at once (off: the copies share one and can mix)",
         &g_draw_toggles.skel_copies);
+    NCheckbox("B27",
+        "Every copy of a character drawn with the main copy's skeleton, as DX11 draws them (B20 does "
+        "this by itself while the bones cannot tell the copies apart)",
+        &g_draw_toggles.skel_copies_one);
     if (NButton("B23",
             "Log the next 240 presents: thread, time since the previous one, the game's draws and submissions in between (PRESENTLOG), and each submission that hands a full-screen target to present (FRAMEEND)")) {
         g_present_log.draws.store(0);

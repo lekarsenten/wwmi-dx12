@@ -8,21 +8,48 @@
 #include "../mods/port_section.h" // LogBudget
 #include "../migoto/port_api.h"
 #include <algorithm>
-#include <cmath>
+#include <map>
+#include <utility>
+#ifdef WWMI_DEBUG
+#include "../migoto/dx12_bridge.h" // DumpDir
+#include "../core/utils.h"
+#include <cstdio>
+#include <cwctype>
+#endif
 #include "../mods/mod_set.h"
 
 SkeletonCopyTracker g_skel_copies;
 
 struct SkeletonCopyTracker::PerSet : SetState {
     std::vector<SkelCopyMod> mods;
-    std::unordered_map<uint32_t, CompBoneCb> comp_bone;
+    std::map<std::pair<int, int>, CompBoneCb> comp_bone; // by mod, component
 };
 
-static SkelBones SkelBonesOf(ID3D12Resource* res, uint64_t va)
+struct BoneCbAt {
+    ID3D12Resource* res = nullptr;
+    uint64_t va = 0;
+    ID3D12Resource* obj_res = nullptr; // vs-cb2
+    uint64_t obj_va = 0;
+};
+
+static bool SkelWhereOf(const void* ctx, float pos[3])
 {
-    float m[kSkelMatchBones * 12] = {};
-    const uint32_t got = g_game_cbs.Snapshot(res, va, reinterpret_cast<uint8_t*>(m), sizeof m, true);
+    const BoneCbAt& at = *static_cast<const BoneCbAt*>(ctx);
+    if (!at.obj_res || !at.obj_va) return false;
+    float m[16] = {};
+    if (g_game_cbs.Snapshot(at.obj_res, at.obj_va, reinterpret_cast<uint8_t*>(m), sizeof m, true) < sizeof m)
+        return false;
+    std::copy(m + 12, m + 15, pos);
+    return true;
+}
+
+static SkelBones SkelBonesOf(const void* ctx)
+{
+    const BoneCbAt& at = *static_cast<const BoneCbAt*>(ctx);
     SkelBones b;
+    if (!at.res || !at.va) return b;
+    float m[kSkelMatchBones * 12] = {};
+    const uint32_t got = g_game_cbs.Snapshot(at.res, at.va, reinterpret_cast<uint8_t*>(m), sizeof m, true);
     b.n = got / 48;
     for (unsigned i = 0; i < b.n; ++i) {
         b.t[i * 3] = m[i * 12 + 3];
@@ -32,259 +59,199 @@ static SkelBones SkelBonesOf(ID3D12Resource* res, uint64_t va)
     return b;
 }
 
-static double SkelBonesRms(const SkelBones& a, const SkelBones& b)
-{
-    const unsigned n = a.n < b.n ? a.n : b.n;
-    if (!n) return -1.0;
-    double d = 0;
-    for (unsigned k = 0; k < n * 3; ++k) d += (double)(a.t[k] - b.t[k]) * (a.t[k] - b.t[k]);
-    return std::sqrt(d / n);
-}
-
 #ifdef WWMI_DEBUG
-static std::string CompList(uint32_t mask)
+static std::string CompList(const std::vector<SkelCopyFrames::CompDraws>& comps, bool SkelCopyFrames::CompDraws::*pass)
 {
     std::string s;
-    for (unsigned c = 0; c < 32; ++c)
-        if (mask & (1u << c)) s += (s.empty() ? "" : ",") + std::to_string(c);
+    for (size_t c = 0; c < comps.size(); ++c)
+        if (comps[c].*pass) s += (s.empty() ? "" : ",") + std::to_string(c);
     return s.empty() ? "-" : s;
 }
 #endif
 
-void SkeletonCopyTracker::Roll(SkelCopyMod& m, int dm)
-{
-#ifdef WWMI_DEBUG
-    if (ProbeArmed() && (m.cur.size() >= 2 || m.prev_keys.size() >= 2))
-        for (const SkelCopySeen& e : m.cur)
-            logger::report("SKCOPY-FRAME f=%u mod=%d skeleton #%u vs-cb2=%llx (+%zu joined) drew %s, shadow %s", m.frame,
-                dm, e.slot, (unsigned long long)e.key, e.keys.size(), CompList(e.drew).c_str(),
-                CompList(e.drew_shadow).c_str());
-#endif
-    m.prev_slots.clear();
-    m.prev_bones.clear();
-    size_t comps = 0;
-    size_t active = 0;
-    for (const SkelCopySeen& e : m.cur) {
-        m.prev_slots.push_back(e.slot);
-        comps = e.cb4.size() > comps ? e.cb4.size() : comps;
-        for (const SkelCopyCb& cb : e.cb4)
-            if (cb.va) {
-                ++active;
-                break;
-            }
-    }
-    size_t most = 0;
-    for (size_t c = 0; c < comps; ++c) {
-        size_t n = 0;
-        for (const SkelCopySeen& e : m.cur)
-            if (c < e.cb4.size() && e.cb4[c].va) ++n;
-        most = n > most ? n : most;
-    }
-    m.oversplit = (most && active > most) ? m.oversplit + 1 : 0;
-    if (m.oversplit >= kOversplitFrames) {
-        m.off = true;
-        logger::write(
-            "SKCOPIES mod=%d f=%u: for %u frames, %zu vs-cb2 addresses drew components no two of them share -- "
-            "vs-cb2 does not tell this character's copies apart; they share one skeleton until the next load",
-            dm, m.frame, m.oversplit, active);
-    }
-    if (m.cur.size() >= 2) {
-        unsigned top = 0;
-        for (const SkelCopySeen& e : m.cur) top = e.slot > top ? e.slot : top;
-        m.prev_bones.assign(top + 1, std::vector<SkelBones>());
-        for (const SkelCopySeen& e : m.cur) {
-            std::vector<SkelBones>& pb = m.prev_bones[e.slot];
-            pb.resize(e.cb4.size());
-            for (size_t c = 0; c < e.cb4.size(); ++c)
-                if (e.cb4[c].va) pb[c] = e.cb4[c].bones;
-        }
-    }
-    m.prev_still.clear();
-    for (const SkelCopySeen& e : m.cur) {
-        if (m.prev_still.size() <= e.slot) m.prev_still.resize(e.slot + 1, 0);
-        m.prev_still[e.slot] = e.still ? 1 : 0;
-    }
-    m.prev_keys.clear();
-    for (const SkelCopySeen& e : m.cur) {
-        m.prev_keys.emplace_back(e.key, e.slot);
-        for (const uint64_t k : e.keys) m.prev_keys.emplace_back(k, e.slot);
-    }
-    m.cur.clear();
-}
-
 unsigned SkeletonCopyTracker::CopySlot(reshade::api::command_list* cl, int dm, int comp, ID3D12Resource* b4_res,
-    uint64_t b4_va, bool shadow, bool* first_sight)
+    uint64_t b4_va, uint8_t palettes, bool shadow, uint64_t vs_hash, bool* first_sight, unsigned* src)
 {
     *first_sight = false;
-    if (!g_draw_toggles.skel_copies || dm < 0 || comp < 0) return 0;
-    const uint64_t key = ObjectCbOf(cl).va;
+    *src = 0;
+    if ((!g_draw_toggles.skel_copies && !g_draw_toggles.skel_copies_one) || dm < 0 || comp < 0) return 0;
+    const RootCbvBind obj = ObjectCbOf(cl);
+    const uint64_t key = obj.va;
     if (!key) return 0;
     std::lock_guard l(mutex_);
     std::vector<SkelCopyMod>& mods = CurrentSet().State<PerSet>().mods;
     if (mods.size() <= (size_t)dm) mods.resize((size_t)dm + 1);
     SkelCopyMod& m = mods[dm];
+    SkelCopyFrames& f = m.frames;
     if (!m.noted) {
         m.noted = true;
         *first_sight = true;
     }
-    if (m.off) return 0;
-    if (m.frame != g_frame_id) {
-        Roll(m, dm);
-        m.frame = g_frame_id;
-        if (m.off) return 0;
+    if (f.Off()) return 0;
+    if (f.Frame() != g_frame_id) {
+#ifdef WWMI_DEBUG
+        if (ProbeArmed() && (f.Current().size() >= 2 || f.PrevKeys().size() >= 2))
+            for (const SkelCopyFrames::Seen& e : f.Current())
+                logger::report("SKCOPY-FRAME f=%u mod=%d skeleton #%u vs-cb2=%llx (+%zu joined) drew %s, shadow %s",
+                    f.Frame(), dm, e.slot, (unsigned long long)e.key, e.keys.size(),
+                    CompList(e.comps, &SkelCopyFrames::CompDraws::color).c_str(),
+                    CompList(e.comps, &SkelCopyFrames::CompDraws::shadow).c_str());
+#endif
+        SkelFrameEnd end;
+        f.Begin(g_frame_id, end);
+        if (end.went_off)
+            logger::write(
+                "SKCOPIES mod=%d f=%u: for %u frames, %zu vs-cb2 addresses drew components no two of them share -- "
+                "vs-cb2 does not tell this character's copies apart; they share one skeleton until the next load",
+                dm, g_frame_id, end.oversplit, end.active);
+        if (end.one_started && LogBudget("SKCOPIES-ONE", Mods().At(dm).wcl_ns, 16))
+            logger::write("SKCOPIES-ONE mod=%d f=%u: a copy drawn without a known vertex shader was placed farther "
+                          "than %.0f from every skeleton -- every copy reads the main copy's skeleton for %u frames",
+                dm, g_frame_id, SkelCopyFrames::kLostRms, SkelCopyFrames::kOneFrames);
+        if (f.Off()) return 0;
     }
-    size_t at = m.cur.size();
-    for (size_t i = 0; i < m.cur.size(); ++i)
-        if (m.cur[i].key == key || std::find(m.cur[i].keys.begin(), m.cur[i].keys.end(), key) != m.cur[i].keys.end())
-            at = i;
-    if (at == m.cur.size() && b4_va)
-        for (size_t i = 0; i < m.cur.size(); ++i) {
-            SkelCopySeen& o = m.cur[i];
-            if (std::find(o.cb4_drawn.begin(), o.cb4_drawn.end(), b4_va) == o.cb4_drawn.end()) continue;
-            at = i;
-            o.keys.push_back(key);
-            if (DiagOnce("SKCOPIES-JOINED", dm))
-                logger::write(
-                    "SKCOPIES mod=%d comp=%d f=%u: vs-cb2 %llx is drawn with bone CB %llx, already drawn this frame "
-                    "under vs-cb2 %llx -- the same copy, on its skeleton #%u",
-                    dm, comp, g_frame_id, (unsigned long long)key, (unsigned long long)b4_va, (unsigned long long)o.key,
-                    o.slot);
-            if (ProbeArmed())
-                logger::report(
-                    "SKCOPY f=%u mod=%d comp=%d vs-cb2=%llx cb4=%llx%s -> skeleton #%u (its bone CB was drawn under "
-                    "vs-cb2 %llx)",
-                    g_frame_id, dm, comp, (unsigned long long)key, (unsigned long long)b4_va, shadow ? " shadow" : "",
-                    o.slot, (unsigned long long)o.key);
-            break;
+#ifdef WWMI_DEBUG
+    if (rec_until_ && g_frame_id >= rec_from_ && g_frame_id < rec_until_) {
+        const std::wstring& ns = Mods().At(dm).wcl_ns;
+        const auto hit = std::search(ns.begin(), ns.end(), rec_mod_.begin(), rec_mod_.end(),
+            [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); });
+        if (hit != ns.end()) {
+            SkelCopyRecord& r = rec_.emplace_back();
+            r.frame = g_frame_id;
+            r.dm = dm;
+            r.comp = comp;
+            r.shadow = shadow ? 1 : 0;
+            r.palettes = palettes | kSkelPalettesRecorded;
+            r.key = key;
+            r.b4_va = b4_va;
+            r.vs = vs_hash;
+            if (b4_res && b4_va)
+                r.bone_bytes = g_game_cbs.Snapshot(b4_res, b4_va, reinterpret_cast<uint8_t*>(r.bone), sizeof r.bone, true);
+            if (obj.res) r.cb2_bytes = g_game_cbs.Snapshot(obj.res, key, r.cb2, sizeof r.cb2, true);
         }
-    auto prev_slot_of = [&](uint64_t k) {
-        unsigned s = ~0u;
-        for (const auto& pk : m.prev_keys)
-            if (pk.first == k) s = pk.second;
-        return s;
-    };
-    const unsigned was = prev_slot_of(key);
-    if (at == m.cur.size() && was != ~0u)
-        for (size_t i = 0; i < m.cur.size(); ++i)
-            if (m.cur[i].slot == was && prev_slot_of(m.cur[i].key) == was) {
-                at = i;
-                m.cur[i].keys.push_back(key);
-                break;
-            }
-    if (at == m.cur.size()) {
-        std::vector<char> taken;
-        for (const SkelCopySeen& e : m.cur) {
-            if (taken.size() <= e.slot) taken.resize(e.slot + 1, 0);
-            taken[e.slot] = 1;
-        }
-        auto free_slot = [&](unsigned k) { return k >= taken.size() || !taken[k]; };
-        auto prev_still = [&](unsigned k) { return k < m.prev_still.size() && m.prev_still[k] != 0; };
-        unsigned slot = ~0u;
-        double best = -1;
-        bool still = true;
-        const char* why = "a new copy";
-        if (was != ~0u && free_slot(was)) {
-            slot = was;
-            still = prev_still(was);
-            why = "its skeleton of last frame";
-        }
-        if (slot == ~0u && !m.prev_bones.empty() && b4_res && b4_va) {
-            const SkelBones mine = SkelBonesOf(b4_res, b4_va);
-            unsigned moving_slot = ~0u;
-            double moving_best = -1;
-            for (unsigned k : m.prev_slots) {
-                if (!free_slot(k) || k >= m.prev_bones.size()) continue;
-                const std::vector<SkelBones>& pbs = m.prev_bones[k];
-                if ((size_t)comp >= pbs.size()) continue;
-                const double d = SkelBonesRms(mine, pbs[comp]);
-                if (d < 0) continue;
-                if (best < 0 || d < best) {
-                    best = d;
-                    slot = k;
-                }
-                if (!prev_still(k) && (moving_best < 0 || d < moving_best)) {
-                    moving_best = d;
-                    moving_slot = k;
-                }
-            }
-            if (slot != ~0u && best < kStillRms) {
-                why = "the same still pose as last frame";
-            } else if (moving_slot != ~0u) {
-                slot = moving_slot;
-                best = moving_best;
-                still = false;
-                why = "nearest bones of last frame's moving copy";
-            } else if (slot != ~0u) {
-                still = false;
-                why = "nearest bones of last frame";
-            }
-        }
-        if (slot == ~0u)
-            for (unsigned k : m.prev_slots)
-                if (free_slot(k)) {
-                    slot = k;
-                    still = m.prev_slots.size() > 1 && prev_still(k);
-                    why = "the copy of last frame";
-                    break;
-                }
-        if (slot == ~0u) {
-            slot = 0;
-            while (!free_slot(slot)) ++slot;
-        }
-        m.cur.push_back(SkelCopySeen{ key, slot });
-        m.cur.back().still = still;
-        if (was != ~0u && was != slot && g_debug && LogBudget("SKCOPIES-MOVED", Mods().At(dm).wcl_ns, 64))
+    }
+#endif
+    const BoneCbAt at{ b4_res, b4_va, obj.res, obj.va };
+    const SkelCopyPick p = f.Assign(
+        { key, b4_va, comp, shadow, vs_hash, SkelWhereOf, palettes }, SkelBonesOf, &at,
+        g_draw_toggles.skel_copies_one);
+    if (p.joined) {
+        if (DiagOnce("SKCOPIES-JOINED", dm))
+            logger::write(
+                "SKCOPIES mod=%d comp=%d f=%u: vs-cb2 %llx is drawn with bone CB %llx, already drawn this frame "
+                "under vs-cb2 %llx -- the same copy, on its skeleton #%u",
+                dm, comp, g_frame_id, (unsigned long long)key, (unsigned long long)b4_va,
+                (unsigned long long)p.joined_key, p.slot);
+        if (ProbeArmed())
+            logger::report(
+                "SKCOPY f=%u mod=%d comp=%d vs-cb2=%llx cb4=%llx%s -> skeleton #%u (its bone CB was drawn under "
+                "vs-cb2 %llx)",
+                g_frame_id, dm, comp, (unsigned long long)key, (unsigned long long)b4_va, shadow ? " shadow" : "",
+                p.slot, (unsigned long long)p.joined_key);
+    }
+    if (p.placed) {
+        if (p.was != ~0u && p.was != p.slot && g_debug && LogBudget("SKCOPIES-MOVED", Mods().At(dm).wcl_ns, 64))
             logger::write(
                 "SKCOPIES-MOVED mod=%d comp=%d f=%u: vs-cb2 %llx drew on skeleton #%u last frame, now on #%u (%s, rms %.3f)",
-                dm, comp, g_frame_id, (unsigned long long)key, was, slot, why, best);
-        if (was == ~0u && m.prev_keys.size() >= 2 && DiagOnce("SKCOPIES-NEWKEY", dm))
+                dm, comp, g_frame_id, (unsigned long long)key, p.was, p.slot, p.why, p.rms);
+        if (p.was == ~0u && p.prev_keys >= 2 && DiagOnce("SKCOPIES-NEWKEY", dm))
             logger::write(
                 "SKCOPIES mod=%d comp=%d f=%u: vs-cb2 %llx was not drawn last frame -- with copies on screen, "
                 "its address is new each frame, so only bones tell the copies apart",
                 dm, comp, g_frame_id, (unsigned long long)key);
-        if (slot && DiagOnce("SKCOPIES-SECOND", dm))
+        if (p.slot && DiagOnce("SKCOPIES-SECOND", dm))
             logger::write(
                 "SKCOPIES mod=%d comp=%d f=%u: another copy of this character (vs-cb2 %llx) -- it merges and draws "
                 "with its own skeleton #%u",
-                dm, comp, g_frame_id, (unsigned long long)key, slot);
+                dm, comp, g_frame_id, (unsigned long long)key, p.slot);
         if (ProbeArmed())
             logger::report("SKCOPY f=%u mod=%d comp=%d vs-cb2=%llx cb4=%llx%s -> skeleton #%u (%s, rms %.3f)",
-                g_frame_id, dm, comp, (unsigned long long)key, (unsigned long long)b4_va, shadow ? " shadow" : "", slot,
-                why, best);
+                g_frame_id, dm, comp, (unsigned long long)key, (unsigned long long)b4_va, shadow ? " shadow" : "",
+                p.slot, p.why, p.rms);
     }
-    SkelCopySeen& e = m.cur[at];
-#ifdef WWMI_DEBUG
-    if (comp < 32) (shadow ? e.drew_shadow : e.drew) |= 1u << comp;
-#endif
-    if (b4_va && std::find(e.cb4_drawn.begin(), e.cb4_drawn.end(), b4_va) == e.cb4_drawn.end())
-        e.cb4_drawn.push_back(b4_va);
-    if (!shadow && b4_va) {
-        if (e.cb4.size() <= (size_t)comp) e.cb4.resize((size_t)comp + 1);
-        if (!e.cb4[comp].va) {
-            e.cb4[comp].va = b4_va;
-            e.cb4[comp].bones = SkelBonesOf(b4_res, b4_va);
-        } else if (e.cb4[comp].va != b4_va && DiagOnce("SKCOPIES-SHARED", dm)) {
-            logger::write(
-                "SKCOPIES mod=%d comp=%d f=%u: vs-cb2 %llx is drawn with two bone CBs (%llx, %llx) -- copies under "
-                "one per-object address share one skeleton",
-                dm, comp, g_frame_id, (unsigned long long)key, (unsigned long long)e.cb4[comp].va,
-                (unsigned long long)b4_va);
-        }
-    }
-    return e.slot;
+    if (p.one && p.placed && ProbeArmed())
+        logger::report("SKCOPY f=%u mod=%d comp=%d vs-cb2=%llx one skeleton: %s (to the main copy %.3f)", g_frame_id,
+            dm, comp, (unsigned long long)key, p.main ? "it holds the main copy's skeleton" : "it reads the main copy's skeleton",
+            p.main_rms);
+    if (!p.fresh && p.src != p.slot && ProbeArmed())
+        logger::report("SKCOPY f=%u mod=%d comp=%d skeleton #%u was not merged last frame -- it reads #%u, the nearest "
+                       "that was",
+            g_frame_id, dm, comp, p.slot, p.src);
+    if (p.shared_cb && DiagOnce("SKCOPIES-SHARED", dm))
+        logger::write(
+            "SKCOPIES mod=%d comp=%d f=%u: vs-cb2 %llx is drawn with two bone CBs (%llx, %llx) -- copies under "
+            "one per-object address share one skeleton",
+            dm, comp, g_frame_id, (unsigned long long)key, (unsigned long long)p.shared_cb, (unsigned long long)b4_va);
+    *src = p.src;
+    return p.slot;
 }
+
+#ifdef WWMI_DEBUG
+std::string SkeletonCopyTracker::RecordCommand(const std::vector<std::string>& args)
+{
+    if (args.size() == 1 && args[0] == "off") {
+        std::lock_guard l(mutex_);
+        rec_until_ = 0;
+        std::vector<SkelCopyRecord>().swap(rec_);
+        return "skrec off";
+    }
+    if (args.size() == 2) {
+        char* end = nullptr;
+        const unsigned long frames = std::strtoul(args[0].c_str(), &end, 10);
+        if (!end || *end || !frames) return "ERR not a frame count: " + args[0];
+        std::lock_guard l(mutex_);
+        std::vector<SkelCopyRecord>().swap(rec_);
+        rec_mod_ = Wide(args[1]);
+        rec_from_ = g_frame_id + 1;
+        rec_until_ = rec_from_ + (uint32_t)frames;
+        logger::write("PIPE: skrec f=%u..%u, mods whose namespace contains '%s'", rec_from_, rec_until_, args[1].c_str());
+        return "recording f=" + std::to_string(rec_from_) + ".." + std::to_string(rec_until_) + " (B20 or B27 on)";
+    }
+    if (!args.empty()) return "ERR skrec <frames> <mod> | skrec | skrec off";
+    std::vector<SkelCopyRecord> rows;
+    uint32_t from = 0;
+    uint32_t until = 0;
+    {
+        std::lock_guard l(mutex_);
+        if (!rec_until_) return "no recording";
+        if (g_frame_id < rec_until_)
+            return "recording until f=" + std::to_string(rec_until_) + ", now f=" + std::to_string(g_frame_id) + ", " +
+                std::to_string(rec_.size()) + " draws so far";
+        rows.swap(rec_);
+        from = rec_from_;
+        until = rec_until_;
+        rec_until_ = 0;
+    }
+    const std::wstring dir = MigotoPort::DumpDir() + L"\\pipe";
+    CreateDirectoryW(MigotoPort::DumpDir().c_str(), nullptr);
+    CreateDirectoryW(dir.c_str(), nullptr);
+    wchar_t path[MAX_PATH];
+    swprintf_s(path, L"%s\\skrec_f%u.bin", dir.c_str(), from);
+    FILE* f = nullptr;
+    _wfopen_s(&f, path, L"wb");
+    if (!f) return "ERR cannot write " + Utf8(path);
+    const uint32_t row_bytes = (uint32_t)sizeof(SkelCopyRecord);
+    std::fwrite(kSkelRecordMagic, 1, sizeof kSkelRecordMagic, f);
+    std::fwrite(&row_bytes, sizeof row_bytes, 1, f);
+    const size_t wrote = rows.empty() ? 0 : std::fwrite(rows.data(), sizeof(SkelCopyRecord), rows.size(), f);
+    std::fclose(f);
+    logger::write("PIPE: skrec f=%u..%u -> %zu draws -> %S", from, until, wrote, path);
+    return Utf8(path) + " (" + std::to_string(wrote) + " draws, f=" + std::to_string(from) + ".." +
+        std::to_string(until) + ")";
+}
+#endif
 
 void SkeletonCopyTracker::NoteComponentBone(int dm, int comp, uint64_t va)
 {
     std::lock_guard<std::mutex> l(comp_bone_mutex_);
-    CurrentSet().State<PerSet>().comp_bone[(uint32_t)((dm << 8) | (comp & 0xff))] = { va, g_frame_id };
+    CurrentSet().State<PerSet>().comp_bone[{ dm, comp }] = { va, g_frame_id };
 }
 
 uint64_t SkeletonCopyTracker::ComponentBone(int dm, int comp)
 {
     std::lock_guard<std::mutex> l(comp_bone_mutex_);
-    const std::unordered_map<uint32_t, CompBoneCb>& comp_bone = CurrentSet().State<PerSet>().comp_bone;
-    auto it = comp_bone.find((uint32_t)((dm << 8) | (comp & 0xff)));
+    const std::map<std::pair<int, int>, CompBoneCb>& comp_bone = CurrentSet().State<PerSet>().comp_bone;
+    const auto it = comp_bone.find({ dm, comp });
     if (it != comp_bone.end() && (uint32_t)(g_frame_id - it->second.frame) <= 2u) return it->second.va;
     return 0;
 }

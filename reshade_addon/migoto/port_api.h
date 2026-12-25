@@ -10,10 +10,14 @@
 #include <utility>
 #include <vector>
 
+#include "regex_insert.h"
+
 class FrameAnalysisContext;
 struct ID3D11Resource;
+struct RegexBody;
 namespace MigotoPort {
 struct ModPipeline;
+struct GameRegister;
 }
 
 namespace PortApi {
@@ -41,7 +45,11 @@ public:
     void Inherit(bool (*descriptor)(void* user, char stage, char kind, unsigned reg, unsigned cb_bytes,
                      D3D12_CPU_DESCRIPTOR_HANDLE dst),
         void (*publish_srv)(void* user, char stage, unsigned slot),
-        ID3D12PipelineState* (*pipeline)(void* user, const MigotoPort::ModPipeline& mp), void* user);
+        ID3D12PipelineState* (*pipeline)(void* user, const MigotoPort::ModPipeline& mp),
+        bool (*vertex_registers)(void* user, std::vector<MigotoPort::GameRegister>& out), void* user);
+    // A list's pixel shader could not be drawn on the game's vertex shader (still being built, or it cannot be): a
+    // `handling = skip` beside it would leave nothing on screen, so the game's own draw stays.
+    bool Undrawn() const;
     DrawListScope(const DrawListScope&) = delete;
     DrawListScope& operator=(const DrawListScope&) = delete;
 };
@@ -137,6 +145,40 @@ bool LinkShaderRegexGroup(uint64_t ini_hash, const wchar_t* ns, const wchar_t* g
 bool ShaderRegexLinked(uint64_t ini_hash);
 bool ShaderRegexGroupLoaded(const wchar_t* ns, const wchar_t* group);
 
+// Mods' [ShaderRegex*] groups, run on the DX11 view of the game's shaders (rabbitfx/regex_shaders). Unknown until the
+// mods are parsed; then whether the last parse loaded a group that selects shaders without changing their code, and
+// that parse's serial. Any thread.
+enum class ShaderRegexState { Unknown, No, Off, Yes }; // Off: groups are loaded, A29 is off
+// A29, live. Off: what ShaderRegexSelect linked is taken off the shaders again, nothing more is matched or patched,
+// and a [CustomShader] with only a pixel shader is not drawn on the game's vertex shader. On: everything is matched
+// again. The groups are parsed either way.
+void EnableShaderRegex(bool on);
+bool ShaderRegexEnabled();
+ShaderRegexState ShaderRegexWanted(unsigned* serial);
+struct ShaderRegexInput {
+    uint64_t hash;
+    char stage; // 'v', 'p', 'c'
+    const std::string* view;
+    const RegexBody* body; // what its instructions read (regex_body.h)
+    uint64_t paired = 0; // the DX11 shader a .shaderpairs line names for it, 0 = none
+};
+// Each group whose patterns all match a shader's view, or match its declarations and read what its body reads
+// (regex_fit.h), and that changes no code, has its command lists and filter_index linked to the shader, as a match
+// links them on DX11: to its DX11 partner when a [ShaderOverride] has that one's hash, where DX11 has both. False when the mods were parsed again since `serial`, or A29 went off: nothing was linked.
+bool ShaderRegexSelect(const ShaderRegexInput* shaders, size_t n, unsigned serial);
+// A code-changing group's patch of one pixel shader: 3DMigoto's own patch of its view, read back as an insert.
+struct ShaderRegexPatch {
+    uint64_t hash = 0;
+    std::wstring group; // the ini section
+    std::string key_text; // its patterns, replaces and declarations: what a cached result was built from
+    RegexInsert insert;
+    std::string why; // not empty: the patch has no place the translator knows (RegexInsertFromPatch)
+};
+// Every pixel shader's patches, group by group in 3DMigoto's order, each on the view the previous one patched.
+// Nothing is linked: a group's command lists wait for its patch to be drawn. False when the mods were parsed again
+// since `serial`.
+bool ShaderRegexPlan(const ShaderRegexInput* shaders, size_t n, unsigned serial, std::vector<ShaderRegexPatch>& out);
+
 int DispatchTextureOverride(uint32_t texture_hash, DrawInfo* draw);
 
 bool RunSectionByName(const wchar_t* fq_section, DrawInfo* draw);
@@ -159,8 +201,9 @@ bool SectionFolder(const wchar_t* fq_section, wchar_t* out, size_t out_chars);
 void GetIniParams(float* out_rgba, int texels);
 bool GetIniParam(unsigned texel, float out_rgba[4]);
 
+// exact_width: dx11_byte_width is the buffer's real size, not a stand-in (see WrapResource::exact_width).
 void PushGameConstantBuffer(char stage, unsigned slot, ID3D12Resource* res, unsigned long long gpu_va,
-    unsigned dx11_byte_width, unsigned copy = 0);
+    unsigned dx11_byte_width, unsigned copy = 0, bool exact_width = false);
 
 void PushGameConstantBufferRecord(
     char stage, unsigned slot, ID3D12Resource* res, unsigned long long gpu_va, unsigned dx11_byte_width);
@@ -250,7 +293,7 @@ public:
 
 class SkelCopyScope {
 public:
-    SkelCopyScope(const wchar_t* ns, unsigned copy);
+    SkelCopyScope(const wchar_t* ns, unsigned copy, unsigned reads); // merges into `copy`, reads `reads`' skeleton
     ~SkelCopyScope();
     SkelCopyScope(const SkelCopyScope&) = delete;
     SkelCopyScope& operator=(const SkelCopyScope&) = delete;

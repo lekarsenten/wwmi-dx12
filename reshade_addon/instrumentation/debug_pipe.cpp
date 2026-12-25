@@ -4,12 +4,18 @@
 #include "shader_capture.h"
 #include "../migoto/port_api.h"
 #include "../migoto/dx12_bridge.h" // DumpDir
+#include "../migoto/dx12_pipeline.h" // SetGameVsDrawMode
 #include "../draw/draw_parts.h" // SmallMeshReport
 #include "../draw/draw_sectex.h" // g_tex_draw_watch
+#include "../draw/draw_hook.h"
+#include "../draw/draw_skel_copies.h"
+#include "../draw/game_vs_draw.h"
+#include "../dispatch/dispatch_parts.h" // g_dispatch_watch
 #include "../mods/ib_hash.h" // PoisonSmall
 #include "../mods/shader_alias.h" // ShaderAliasCommand
 #include "../mods/mod_set.h"
 #include "../hud/outline_hide.h"
+#include "../rabbitfx/regex_patch.h"
 #include "opacity_watch.h"
 #include "diag_gate.h"
 #include "watchdogs.h"
@@ -96,9 +102,14 @@ const char* const kHelp =
     "smallmesh [count]    small draws seen by the mesh-hash check, with their hash; count filters by index count\n"
     "smallpoison <vb0>    makes the hash kept for that small mesh's vertex buffer address wrong and unconfirmed: its "
     "re-hash 30 frames later must put the right one back (SMALLHASH-CHANGED)\n"
-    "texdraws <texhash>   watches draws, indexed or not, for that texture at ps-t0..t8 (earlier finds cleared)\n"
-    "texdraws all         every draw's ps-t0..t8 textures, for about two frames\n"
-    "texdraws [off]       what was found: ps, vs, register, texture; off stops watching\n"
+    "texdraws <texhash>   watches draws, indexed, not indexed or indirect, for that texture at ps-t0..t8 (earlier "
+    "finds cleared)\n"
+    "texdraws all         every draw for about two frames, with its ps-t0..t8 textures; t- reads none\n"
+    "texdraws [off]       what was found: ps, vs (the pipeline's handle when its code was never seen), register, "
+    "texture; off stops watching\n"
+    "csruns all           every compute shader the game runs in about two frames\n"
+    "csruns               what was found: runs with fixed and indirect group counts; and every indirect call since "
+    "start by the kind of pipeline bound\n"
     "texrefs take         texture-match references of every texture game character draws read, and of every drawn "
     "texture a section names, over two frames (A21)\n"
     "texrefs              what the last take did; the named textures too flat or of a size signatures skip\n"
@@ -114,6 +125,9 @@ const char* const kHelp =
     "the last ovrpicks\n"
     "textrace <texhash> [frames]  every write to that texture's slots for the next frames (240 by default): who, "
     "which thread, which variables its sections read are set\n"
+    "gamevsps real|magenta|vcolor|gameps|gamedraw|gamers  what a [CustomShader] pixel shader on the game's vertex "
+    "shader draws as: itself, magenta, the vertex colour, the game's own pixel shader, the game's draw on its own "
+    "pipeline and bindings, or our copy of that pipeline on the game's root signature and bindings\n"
     "cbrows <ps> <reg> <row> [rows]  that game pixel shader's cb<reg> rows (8) at its draws, a CBROWS line when "
     "they change; cbrows: the latest; cbrows off\n"
     "opacity [frames]     claimed draws of decensored shaders within that many frames (120): their fade switch and "
@@ -122,7 +136,16 @@ const char* const kHelp =
     "outline              A6: outline pixel shaders found, vertex shaders patched or not and why, stand-ins built, "
     "binds with and without one, game draws dropped\n"
     "probes [frames]      arms the one-shot log probes (as J1 does) for that many frames (1200); probes off\n"
-    "removedevice         removes the D3D12 device on purpose: the game ends, the log gets the removal report\n";
+    "regexpatch           code-changing [ShaderRegex*] groups: pixel shaders planned, patched and failed per group, "
+    "the first failure\n"
+    "removedevice         removes the D3D12 device on purpose: the game ends, the log gets the removal report\n"
+#ifdef WWMI_DEBUG
+    "hidevs <vs> [vs...]  drops the game's own draws, indirect ones too, with those vertex shaders (a mod's stay); "
+    "hidevs: how many and the draws dropped; hidevs off\n"
+    "skrec <frames> <mod> records each draw the skeleton-copy matcher (B20, B27) gets for mods whose namespace "
+    "contains <mod>; skrec: saves it to the dump folder's pipe\\ once done; skrec off\n"
+#endif
+    ;
 
 std::string ListShaders()
 {
@@ -239,6 +262,13 @@ std::string Execute(const std::string& line)
     if (c == "probes" && w.size() <= 2) return ProbesCommand(w.size() == 2 ? w[1] : std::string());
     if (c == "shaders" && w.size() == 1) return ListShaders();
     if (c == "outline" && w.size() == 1) return g_outline_hide.Report();
+    if (c == "regexpatch" && w.size() == 1) return g_regex_patch.Report();
+#ifdef WWMI_DEBUG
+    if (c == "csruns" && w.size() <= 2)
+        return g_dispatch_watch.Command(std::vector<std::string>(w.begin() + 1, w.end()));
+    if (c == "hidevs") return HideVsSetCommand(std::vector<std::string>(w.begin() + 1, w.end()));
+    if (c == "skrec" && w.size() <= 3) return g_skel_copies.RecordCommand(std::vector<std::string>(w.begin() + 1, w.end()));
+#endif
     if (c == "shader" && w.size() == 2) return DumpShader(w[1]);
     if (c == "smallmesh" && w.size() <= 2)
         return SmallMeshReport(w.size() == 2 ? (uint32_t)std::strtoul(w[1].c_str(), nullptr, 10) : 0u);
@@ -266,6 +296,24 @@ std::string Execute(const std::string& line)
     if (c == "textrace" && (w.size() == 2 || w.size() == 3))
         return g_tex_trace.Arm((uint32_t)std::strtoul(w[1].c_str(), nullptr, 16),
             w.size() == 3 ? (uint32_t)std::strtoul(w[2].c_str(), nullptr, 10) : 240u);
+    if (c == "gamevsps" && w.size() == 2) {
+        static const std::pair<const char*, GameVsDraws::Probe> kProbes[] = { { "real", GameVsDraws::Probe::Real },
+            { "magenta", GameVsDraws::Probe::Magenta }, { "vcolor", GameVsDraws::Probe::VertexColor },
+            { "gameps", GameVsDraws::Probe::GamePixel } };
+        const MigotoPort::GameVsDrawMode mode = w[1] == "gamedraw" ? MigotoPort::GameVsDrawMode::GameAll
+            : w[1] == "gamers"                                      ? MigotoPort::GameVsDrawMode::GameRootSig
+                                                                    : MigotoPort::GameVsDrawMode::Ours;
+        const GameVsDraws::Probe mode_probe =
+            mode == MigotoPort::GameVsDrawMode::GameRootSig ? GameVsDraws::Probe::GamePixel : GameVsDraws::Probe::Real;
+        for (const auto& p : kProbes) {
+            if (w[1] != p.first && !(mode != MigotoPort::GameVsDrawMode::Ours && p.second == mode_probe)) continue;
+            g_game_vs_draws.SetProbe(p.second);
+            MigotoPort::SetGameVsDrawMode(mode);
+            logger::write("PIPE: gamevsps %s", w[1].c_str());
+            return "gamevsps " + w[1];
+        }
+        return "ERR gamevsps real|magenta|vcolor|gameps|gamedraw|gamers";
+    }
     return "ERR unknown command: " + line + "\n" + kHelp;
 }
 

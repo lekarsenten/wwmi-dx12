@@ -60,7 +60,7 @@ void TexDefer::Start()
 
 bool TexDefer::Offer(const PortApi::DeferredTexture& t, void* user)
 {
-    if (!g_settings.tex_deferred) return false;
+    if (!g_settings.background_loading) return false;
     TexDefer* self = static_cast<TexDefer*>(user);
     const unsigned gen = PortApi::LoadGeneration();
     const int mod = ModOfNamespace(PortApi::NamespaceOfResource(t.fq_name));

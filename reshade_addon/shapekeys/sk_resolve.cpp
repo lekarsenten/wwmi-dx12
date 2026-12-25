@@ -241,34 +241,40 @@ static unsigned SkU0Extent(
     return cand_bytes;
 }
 
-// Which enabled, on-screen mod owns the candidate: ck.owner / ck.claims / ck.declared.
+// Which enabled, on-screen mod owns the candidate: ck.owner / ck.claims / ck.declared / ck.owners.
 void ShapekeyResolver::U0Claim(SkU0Ident& ck, unsigned cand_hash, unsigned cand_bytes)
 {
     ck.declared = 0;
     ck.owner = -1;
     ck.claims = 0;
+    ck.owners.clear();
     const bool is_cb_hash = PortApi::ShapeKeyCallbackDeclaresHash(cand_hash);
     // The four claim_* counters feed only the heartbeat's CLAIMGATE line: debug only.
     if (g_debug && !is_cb_hash) g_sk_stats.claim_nodecl.fetch_add(1, std::memory_order_relaxed);
     if (is_cb_hash) {
         // NO `break`. Every claimant is counted, because the count is the answer.
+        std::vector<int> claimants;
         for (int dmo = 0; dmo < (int)Mods().Count(); ++dmo) {
             if (!Mods().GeomEnabled(dmo)) continue;
             if (!Mods().OnScreen(dmo)) continue;
             if (!identity_.ModDeclaresCb(dmo, cand_hash)) continue;
-            if (ck.claims == 0) ck.owner = dmo;
-            ++ck.claims;
+            claimants.push_back(dmo);
         }
-        ck.declared = (ck.claims == 1) ? 1 : 0;
+        ck.claims = (int)claimants.size();
+        if (ck.claims) ck.owner = claimants.front();
+        const bool one_mesh = std::all_of(claimants.begin(), claimants.end(),
+            [&](int m) { return m == ck.owner || ModRegistry::ShareMesh(ck.owner, m); });
+        ck.declared = (ck.claims && one_mesh) ? 1 : 0;
+        if (ck.declared) ck.owners = std::move(claimants);
         if (g_debug) {
-            if (ck.claims == 1)
+            if (ck.declared)
                 g_sk_stats.claim_ok.fetch_add(1, std::memory_order_relaxed);
             else if (ck.claims == 0)
                 g_sk_stats.claim_offscreen.fetch_add(1, std::memory_order_relaxed);
             else
                 g_sk_stats.claim_multi.fetch_add(1, std::memory_order_relaxed);
         }
-        if (ck.claims > 1) {
+        if (ck.claims > 1 && !ck.declared) {
             if (ProbeArmed() && DiagOnce("CSU0-AMBIGUOUS", (int)cand_hash)) {
                 std::wstring who;
                 for (int dmo = 0; dmo < (int)Mods().Count(); ++dmo) {
@@ -476,8 +482,8 @@ void ShapekeyResolver::ResolveCb0(command_list* cmd_list, uint64_t cs_hash, uint
                     store_.SetGameBatch(owner_ns, inst, (unsigned long long)cs_hash, group_count_y,
                         GameBatchOf(row0, row65));
                 else if (LogBudget("SKBATCH-UNREAD", owner_ns, 1))
-                    logger::write("SKBATCH ns='%ls': the game's shape-key cb0 cannot be read on the CPU -- A22 "
-                                  "leaves this mod's batch numbers as its ini has them",
+                    logger::write("SKBATCH ns='%ls': the game's shape-key cb0 cannot be read on the CPU -- this "
+                                  "mod's batch numbers stay as its ini has them",
                         owner_ns.c_str());
             }
         } else {
@@ -570,10 +576,13 @@ void ShapekeyResolver::Publish(command_list* cmd_list, uint64_t cs_hash, uint32_
             ck.size = pub_bytes;
 
             unsigned want_scale = 0;
-            std::wstring owner_ns; // WHOSE dispatch this is -- the key u1 is stored under
+            std::wstring owner_ns; // WHOSE dispatch this is: names u1's search
             ResolveU1(cmd_list, ck, cand, cand_hash, owner_ns, want_scale, u1_res, u1_bytes);
-            ResolveCb0(cmd_list, cs_hash, group_count_y, owner_ns, ck.inst, cb0_res, cb0_va, cb0_size);
-            SnapshotState(cmd_list, clay, cand, cand_bytes, u1_res, u1_bytes, owner_ns, ck.inst);
+            for (const int m : ck.owners) {
+                const std::wstring& ns = Mods().At(m).wcl_ns; // the key its replay reads the state under
+                ResolveCb0(cmd_list, cs_hash, group_count_y, ns, ck.inst, cb0_res, cb0_va, cb0_size);
+                SnapshotState(cmd_list, clay, cand, cand_bytes, u1_res, u1_bytes, ns, ck.inst);
+            }
             if (logger::enabled(1)) {
                 static std::atomic<bool> said{ false };
                 if (!said.exchange(true))

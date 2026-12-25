@@ -42,6 +42,19 @@ void GpuProgressTick(ID3D12Device* dev, ID3D12CommandQueue* const* queues, unsig
     g_done.store(done, std::memory_order_release);
 }
 
+uint64_t GpuSignalled()
+{
+    return g_signalled.load(std::memory_order_acquire);
+}
+
+bool GpuFencesQueue(const ID3D12CommandQueue* queue)
+{
+    std::lock_guard<std::mutex> l(g_mtx);
+    for (const QueueFence& f : g_fences)
+        if (f.queue == queue) return true;
+    return false;
+}
+
 uint64_t GpuStamp()
 {
     return g_signalled.load(std::memory_order_acquire) + 2;

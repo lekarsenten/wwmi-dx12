@@ -66,6 +66,7 @@ void BufferRelocator::Sweep(reshade::api::device* dev)
             orig_bytes_.erase(reinterpret_cast<uint64_t>(b.res));
         }
         MigotoPort::DisownBuffer(b.res);
+        RemovalPin::OnDestroyResource(b.res, "our relocation sweep");
         if (dev)
             dev->destroy_resource(resource{ reinterpret_cast<uint64_t>(b.res) });
         else
@@ -100,12 +101,14 @@ bool BufferRelocator::Ensure(command_list* cmd_list, ID3D12Resource* orig, unsig
     if (!need || need > (1ull << 31)) return false; // sanity: never allocate 2 GB+
 
     const uint64_t key = reinterpret_cast<uint64_t>(orig);
+    const void* const native = reinterpret_cast<const void*>(cmd_list->get_native());
     {
         std::lock_guard<std::mutex> l(mtx_);
         auto it = reloc_.find(key);
         if (it != reloc_.end() && it->second.res && it->second.bytes >= need) {
             *out_res = it->second.res;
             *out_va = it->second.va;
+            RemovalPin::Refs(native, it->second.res, "relocated buffer");
             return true;
         }
     }
@@ -150,6 +153,7 @@ bool BufferRelocator::Ensure(command_list* cmd_list, ID3D12Resource* orig, unsig
             RetireLocked(RelocBuf{ big, va, need }); //   ours is retired, its seeding copy is already recorded
             *out_res = slot.res;
             *out_va = slot.va;
+            RemovalPin::Refs(native, slot.res, "relocated buffer");
             return true;
         }
         if (slot.res) RetireLocked(slot); // too small: replaced
@@ -179,6 +183,7 @@ bool BufferRelocator::Ensure(command_list* cmd_list, ID3D12Resource* orig, unsig
         g_resources.Add(va, ri, reinterpret_cast<uint64_t>(big));
     }
     RememberOriginal(big, orig_bytes); // identity stays the size the GAME created it with
+    RemovalPin::Refs(native, big, "relocated buffer");
 
     *out_res = big;
     *out_va = va;

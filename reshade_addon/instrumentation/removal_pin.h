@@ -26,9 +26,9 @@
 // A game buffer the chain names in a copy or a dispatch on the game's list is freed by the game on ITS
 // fence, which covers the game's last use of it and not ours. A submission that names a freed allocation
 // is rejected by the kernel and the device goes with INVALID_CALL, with no breadcrumb, no page fault and
-// no debug-layer message. So every game buffer we name is recorded (Refs) with the list and the frame;
-// on_destroy_resource asks the pin, and a destruction within a few frames of that naming is logged as
-// DEAD-REF.
+// no debug-layer message. So every game buffer we name is recorded (Refs) with the list and the frame, and
+// so is every relocated buffer we hand out or bind; on_destroy_resource and the relocation sweep ask the
+// pin, and a destruction within a few frames of that naming is logged as DEAD-REF.
 //
 // Diagnostics: built only with WWMI_DEBUG and, in that build, live only while the debug log is on (every
 // entry returns at once otherwise). Nothing here changes what is drawn. GetDeviceRemovedReason is a
@@ -45,26 +45,32 @@ struct command_list;
 namespace RemovalPin {
 inline std::atomic<bool> g_device_removed{ false };
 #ifdef WWMI_DEBUG
+bool MarkersOn();
 void Ours(const void* native_list, const char* what);
 void Mark(const void* native_list, const char* what);
 // The list was Reset: its tally belongs to a recording that is gone.
 void OnReset(const void* native_list);
 void OnClose(const void* native_list);
 void Refs(const void* native_list, const void* resource, const char* what);
-void OnDestroyResource(const void* resource);
-void OnExecute(ID3D12Device* dev, const void* native_list, int list_type, int queue_type, const char* who);
+void OnDestroyResource(const void* resource, const char* by);
+void OnExecute(
+    ID3D12Device* dev, const void* queue, const void* native_list, int list_type, int queue_type, const char* who);
 // A check with no submission (present entry): the same report if the device has gone since the last one.
 void Check(ID3D12Device* dev, const char* where);
 void Describe(const void* native_list, char* out, size_t cap);
 void DumpOnStall(unsigned long stalled_tid);
 #else
+inline bool MarkersOn()
+{
+    return false;
+}
 inline void Ours(const void*, const char*) {}
 inline void Mark(const void*, const char*) {}
 inline void OnReset(const void*) {}
 inline void OnClose(const void*) {}
 inline void Refs(const void*, const void*, const char*) {}
-inline void OnDestroyResource(const void*) {}
-inline void OnExecute(ID3D12Device*, const void*, int, int, const char*) {}
+inline void OnDestroyResource(const void*, const char*) {}
+inline void OnExecute(ID3D12Device*, const void*, const void*, int, int, const char*) {}
 inline void Check(ID3D12Device*, const char*) {}
 inline void Describe(const void*, char* out, size_t cap)
 {

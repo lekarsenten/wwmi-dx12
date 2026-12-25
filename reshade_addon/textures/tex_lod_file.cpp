@@ -25,14 +25,20 @@ const char* const kHeader =
     ";   chain=1       learned through a chain of stream copies; a look-alike learned so has the ssim of the one it came through\n"
     ";   ssim=S        a look-alike's lowest patch similarity to the target's reference (1: identical)\n"
     ";   place=N       a look-alike by where it is drawn: HD drew the target at that slot, and the look cannot tell --\n"
-    ";                 2: the target has no reference, 3: its reference is in another codec, 1: from before that\n"
-    ";                 was asked. Dropped once the target has a reference, unless 3\n"
+    ";                 4: the target has no reference, 5: its reference is in another codec, 1: from before that\n"
+    ";                 was asked. Dropped once the target has a reference, unless 5. 2 and 3 (4 and 5 of builds\n"
+    ";                 that could ask at a slot the shader does not read) are dropped at load\n"
     "; degenerate = <low> <low> ...  identical to the mips of more than one target: never swapped, never learned again\n"
     "; retracted <target> = <low> <low> ...  a seed's: proofs an earlier seed gave and this one takes back\n";
 
 struct Retraction {
     uint32_t low = 0;
     uint32_t high = 0;
+};
+
+struct FileNotes {
+    std::vector<Retraction> retracted;
+    size_t misplaced = 0; // by-place links of builds that could ask at an unread slot
 };
 
 void WriteEntry(FILE* f, uint32_t low, const Link& k)
@@ -49,7 +55,7 @@ std::string Trim(const char* s, const char* e)
     return std::string(s, e);
 }
 
-bool ParseLine(const char* line, Records& into, std::set<uint32_t>& degen, std::vector<Retraction>& retracted)
+bool ParseLine(const char* line, Records& into, std::set<uint32_t>& degen, FileNotes& notes)
 {
     const char* d = line;
     while (*d == ' ' || *d == '\t') ++d;
@@ -61,7 +67,7 @@ bool ParseLine(const char* line, Records& into, std::set<uint32_t>& degen, std::
         for (++p;;) {
             const unsigned long low = strtoul(p, &end, 16);
             if (end == p) break;
-            if (low) retracted.push_back(Retraction{ (uint32_t)low, (uint32_t)high });
+            if (low) notes.retracted.push_back(Retraction{ (uint32_t)low, (uint32_t)high });
             p = end;
         }
         return true;
@@ -90,6 +96,7 @@ bool ParseLine(const char* line, Records& into, std::set<uint32_t>& degen, std::
         Link k;
         k.high = t;
         bool flagged = false;
+        bool misplaced = false;
         for (;;) {
             while (*p == ' ' || *p == '\t') ++p;
             if (!*p || *p == '|' || *p == '\r' || *p == '\n') break;
@@ -112,13 +119,16 @@ bool ParseLine(const char* line, Records& into, std::set<uint32_t>& degen, std::
                 k.ssim = (float)atof(val);
             else if (key == "place") {
                 const int why = atoi(val);
+                misplaced = why == 2 || why == 3;
                 k.place = why == (int)TexLodCache::PlaceLink::NoReference || why == (int)TexLodCache::PlaceLink::OtherCodec
                     ? (TexLodCache::PlaceLink)why
                     : why != 0 ? TexLodCache::PlaceLink::Unchecked
                                : TexLodCache::PlaceLink::None;
             }
         }
-        if (flagged && k.exact)
+        if (misplaced)
+            ++notes.misplaced;
+        else if (flagged && k.exact)
             degen.insert((uint32_t)low);
         else
             TexLodMergeLink(into, (uint32_t)low, k);
@@ -181,23 +191,23 @@ bool ParseLegacyLine(const char* line, Records& into, std::set<uint32_t>& degen)
     return true;
 }
 
-std::vector<Retraction> LoadFile(const std::wstring& path, int& files, Records& into, std::set<uint32_t>& degen)
+FileNotes LoadFile(const std::wstring& path, int& files, Records& into, std::set<uint32_t>& degen)
 {
-    std::vector<Retraction> retracted;
-    if (path.empty()) return retracted;
+    FileNotes notes;
+    if (path.empty()) return notes;
     FILE* f = _wfsopen(path.c_str(), L"r", _SH_DENYNO);
-    if (!f) return retracted;
+    if (!f) return notes;
     ++files;
     std::string line;
     char chunk[1024];
     while (fgets(chunk, sizeof chunk, f)) {
         line += chunk;
         if (line.back() != '\n' && !feof(f)) continue;
-        if (!ParseLine(line.c_str(), into, degen, retracted)) ParseLegacyLine(line.c_str(), into, degen);
+        if (!ParseLine(line.c_str(), into, degen, notes)) ParseLegacyLine(line.c_str(), into, degen);
         line.clear();
     }
     fclose(f);
-    return retracted;
+    return notes;
 }
 
 // Returns the look-alike links from before tex_look it dropped.
@@ -297,7 +307,7 @@ void TexLodCache::ImportSeed(const std::wstring& path)
     Records seed;
     std::set<uint32_t> seed_degen;
     int files = 0;
-    const std::vector<Retraction> retracted = LoadFile(path, files, seed, seed_degen);
+    const std::vector<Retraction> retracted = LoadFile(path, files, seed, seed_degen).retracted;
     Normalize(seed, seed_degen);
     std::map<uint32_t, std::vector<uint32_t>> lows_of;
     for (const Retraction& r : retracted) lows_of[r.high].push_back(r.low);
@@ -398,7 +408,13 @@ void TexLodCache::LoadAll()
         return;
     }
     int files = 0;
-    LoadFile(CachePath(), files, records_, degenerate_);
+    const size_t misplaced = LoadFile(CachePath(), files, records_, degenerate_).misplaced;
+    if (misplaced != 0) {
+        MarkDirty();
+        logger::write("TexLod: %zu by-place link(s) dropped -- from a build that could ask at a slot the shader "
+                      "does not read; a right one comes back when its texture is next drawn",
+            misplaced);
+    }
     const size_t old = Normalize(records_, degenerate_);
     if (!cache_dir_.empty()) {
         WIN32_FIND_DATAW sf;

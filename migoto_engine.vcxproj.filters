@@ -102,6 +102,15 @@
     <ClCompile Include="reshade_addon\migoto\port_parse_index.cpp">
       <Filter>migoto</Filter>
     </ClCompile>
+    <ClCompile Include="reshade_addon\migoto\regex_fit.cpp">
+      <Filter>migoto</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\migoto\regex_replace_fit.cpp">
+      <Filter>migoto</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\migoto\regex_insert.cpp">
+      <Filter>migoto</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\migoto\port_dispatch.cpp">
       <Filter>migoto</Filter>
     </ClCompile>
@@ -159,6 +168,21 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="reshade_addon\migoto\dx12_context.h">
+      <Filter>migoto</Filter>
+    </ClInclude>
+    <ClInclude Include="reshade_addon\migoto\regex_fit.h">
+      <Filter>migoto</Filter>
+    </ClInclude>
+    <ClInclude Include="reshade_addon\migoto\regex_replace_fit.h">
+      <Filter>migoto</Filter>
+    </ClInclude>
+    <ClInclude Include="reshade_addon\migoto\regex_insert.h">
+      <Filter>migoto</Filter>
+    </ClInclude>
+    <ClInclude Include="reshade_addon\migoto\dx11_text.h">
+      <Filter>migoto</Filter>
+    </ClInclude>
+    <ClInclude Include="reshade_addon\migoto\regex_body.h">
       <Filter>migoto</Filter>
     </ClInclude>
     <ClInclude Include="reshade_addon\migoto\dx12_bridge.h">

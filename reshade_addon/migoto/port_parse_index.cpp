@@ -9,15 +9,20 @@
 #include "command_observer.h"
 #include "port_ini.h"
 #include "../core/log.h"
+#include "regex_fit.h"
+#include "regex_replace_fit.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
 #include <cstdio>
 #include <cwctype>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -377,7 +382,7 @@ std::wstring GroupId(const wchar_t* ns, const wchar_t* group)
 struct ShaderRegexLinks {
     std::mutex mtx;
     unsigned gen = ~0u;
-    std::unordered_set<uint64_t> linked;
+    std::unordered_map<uint64_t, ShaderRegexGroup*> linked;
     std::unordered_set<std::wstring> loaded;
     void ForReload()
     {
@@ -427,7 +432,7 @@ bool LinkShaderRegexGroup(uint64_t ini_hash, const wchar_t* ns, const wchar_t* g
     {
         std::lock_guard<std::mutex> l(g_regex_links.mtx);
         g_regex_links.ForReload();
-        if (!g_regex_links.linked.insert(ini_hash).second) return true;
+        if (!g_regex_links.linked.emplace(ini_hash, found).second) return true;
     }
     found->link_command_lists_and_filter_index(ini_hash);
     RebuildOverrideHashes();
@@ -435,6 +440,420 @@ bool LinkShaderRegexGroup(uint64_t ini_hash, const wchar_t* ns, const wchar_t* g
                   "the group's regex match",
         (unsigned long long)ini_hash, name->c_str(),
         found->filter_index == FLT_MAX ? -1.0 : (double)found->filter_index);
+    return true;
+}
+
+namespace {
+
+// A [CustomShader] that draws in place of the matched shader (handling = skip, draw = from_caller) from a file
+// keeping the DX11 assembly of the shader it replaces: that shader's target writes (regex_replace_fit.h).
+struct RegexReplacement {
+    std::wstring file;
+    std::vector<RegexBodyStore> stores;
+};
+
+bool DrawsInPlace(const CustomShader& cs)
+{
+    bool skip = false;
+    bool from_caller = false;
+    for (const auto& c : cs.command_list.commands) {
+        const CommandListCommand* cmd = MigotoPort::g_command_observer.Unwrap(c.get());
+        skip |= dynamic_cast<const SkipCommand*>(cmd) != nullptr;
+        const DrawCommand* d = dynamic_cast<const DrawCommand*>(cmd);
+        from_caller |= d && d->type == DrawCommandType::FROM_CALLER;
+    }
+    return skip && from_caller;
+}
+
+void CustomShadersRun(const CommandList& list, std::vector<const CustomShader*>& out,
+    std::unordered_set<const CommandList*>& seen)
+{
+    if (!seen.insert(&list).second) return;
+    for (const auto& c : list.commands) {
+        const CommandListCommand* cmd = MigotoPort::g_command_observer.Unwrap(c.get());
+        if (const RunCustomShaderCommand* r = dynamic_cast<const RunCustomShaderCommand*>(cmd)) {
+            if (r->custom_shader && std::find(out.begin(), out.end(), r->custom_shader) == out.end())
+                out.push_back(r->custom_shader);
+        } else if (const IfCommand* i = dynamic_cast<const IfCommand*>(cmd)) {
+            for (const auto* l : { &i->true_commands_pre, &i->true_commands_post, &i->false_commands_pre,
+                     &i->false_commands_post })
+                if (*l) CustomShadersRun(**l, out, seen);
+        } else if (const RunExplicitCommandList* e = dynamic_cast<const RunExplicitCommandList*>(cmd)) {
+            if (e->command_list_section) {
+                CustomShadersRun(e->command_list_section->command_list, out, seen);
+                CustomShadersRun(e->command_list_section->post_command_list, out, seen);
+            }
+        }
+    }
+}
+
+std::vector<RegexReplacement> Replacements(const ShaderRegexGroup& g)
+{
+    std::vector<const CustomShader*> run;
+    std::unordered_set<const CommandList*> seen;
+    CustomShadersRun(g.command_list, run, seen);
+    CustomShadersRun(g.post_command_list, run, seen);
+    std::vector<RegexReplacement> out;
+    for (const CustomShader* cs : run) {
+        RegexReplacement r;
+        const bool replaces = DrawsInPlace(*cs);
+        const bool file = PortCustomShaderPsFile(cs, &r.file);
+        bool kept = false;
+        if (replaces && file) {
+            std::ifstream in(r.file, std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            kept = RegexReplaceRefParse(text, r.stores);
+        }
+        logger::report("SHADERREGEX-DX12 [%ls] runs a [CustomShader] with ps %ls: %s", g.ini_section.c_str(),
+            file ? r.file.c_str() : L"(none)",
+            !replaces ? "not drawn in place (handling = skip, draw = from_caller)"
+            : !file   ? "no ps file"
+            : !kept   ? "the file keeps no DX11 assembly"
+                      : "a replacement, its DX11 target writes compared");
+        if (kept) out.push_back(std::move(r));
+    }
+    return out;
+}
+
+struct RegexSnapGroup {
+    std::wstring key;
+    std::string stages; // 'v', 'p', 'c', ... from shader_model
+    std::vector<RegexFitPattern> patterns;
+    std::vector<RegexReplacement> replacements;
+    bool patches = false;
+    bool usable = true;
+    unsigned linked = 0;
+    unsigned held = 0;
+    unsigned declined = 0;
+    std::unique_ptr<ShaderRegexGroup> own; // a code-changing group's copy: its patterns run off the engine lock
+    std::string key_text;
+};
+
+struct RegexSnap {
+    unsigned serial = 0;
+    std::vector<RegexSnapGroup> groups;
+    RegexSnap() = default;
+    RegexSnap(const RegexSnap&) = delete;
+    RegexSnap& operator=(const RegexSnap&) = delete;
+    ~RegexSnap()
+    {
+        for (RegexSnapGroup& g : groups)
+            for (RegexFitPattern& p : g.patterns) {
+                pcre2_code_free(p.code);
+                if (p.probe) pcre2_code_free(p.probe);
+            }
+    }
+};
+
+std::mutex g_regex_snap_mtx;
+std::shared_ptr<RegexSnap> g_regex_snap;
+std::atomic<int> g_regex_state{ (int)ShaderRegexState::Unknown };
+std::atomic<unsigned> g_regex_serial{ 0 };
+std::atomic<bool> g_regex_enabled{ false };
+
+std::shared_ptr<RegexSnap> RegexSnapNow()
+{
+    std::lock_guard<std::mutex> l(g_regex_snap_mtx);
+    return g_regex_snap;
+}
+
+// For a group whose instruction lines were settled by `body`: empty when the group has no replacement to compare, or
+// `body` writes its targets as one of them does; otherwise why the first one does not fit.
+std::wstring ReplacementDiffers(const RegexSnapGroup& g, const RegexBody* body)
+{
+    if (!body || g.replacements.empty()) return L"";
+    std::wstring first;
+    for (const RegexReplacement& r : g.replacements) {
+        const std::string why = RegexReplaceDiffers(r.stores, *body);
+        if (why.empty()) return L"";
+        if (first.empty()) first = std::wstring(why.begin(), why.end()) + L" (" + r.file + L")";
+    }
+    return first;
+}
+
+// What one match added to a shader's override, so A29 can take exactly that off again. Engine lock.
+struct RegexLink {
+    uint64_t hash = 0;
+    bool created = false; // the shader had no override before
+    bool set_filter = false;
+    CommandList::Commands pre;
+    CommandList::Commands post;
+};
+struct RegexApplied {
+    std::vector<RegexLink> links;
+    std::vector<ShaderOverrideMap::node_type> taken_out; // a draw being recorded may still hold one's post list (QueuePost)
+};
+
+RegexApplied& Applied()
+{
+    static RegexApplied* const a = new RegexApplied; // never destroyed: the engine's own globals go first at exit
+    return *a;
+}
+
+void LinkSelected(ShaderRegexGroup& group, uint64_t hash)
+{
+    RegexLink l;
+    l.hash = hash;
+    size_t pre = 0;
+    size_t post = 0;
+    bool no_filter = true;
+    if (const auto was = G->mShaderOverrideMap.find(hash); was != G->mShaderOverrideMap.end()) {
+        pre = was->second.command_list.commands.size();
+        post = was->second.post_command_list.commands.size();
+        no_filter = was->second.filter_index == FLT_MAX;
+    } else
+        l.created = true;
+    group.link_command_lists_and_filter_index(hash);
+    const auto it = G->mShaderOverrideMap.find(hash);
+    if (it == G->mShaderOverrideMap.end()) return;
+    const ShaderOverride& so = it->second;
+    l.set_filter = no_filter && so.filter_index != FLT_MAX;
+    l.pre.assign(so.command_list.commands.begin() + pre, so.command_list.commands.end());
+    l.post.assign(so.post_command_list.commands.begin() + post, so.post_command_list.commands.end());
+    if (l.created || l.set_filter || !l.pre.empty() || !l.post.empty()) Applied().links.push_back(std::move(l));
+}
+
+void EraseCommands(CommandList::Commands& from, const CommandList::Commands& linked)
+{
+    for (const auto& l : linked) {
+        const CommandListCommand* const want = MigotoPort::g_command_observer.Unwrap(l.get());
+        const auto it = std::find_if(from.begin(), from.end(),
+            [want](const auto& c) { return MigotoPort::g_command_observer.Unwrap(c.get()) == want; });
+        if (it != from.end()) from.erase(it);
+    }
+}
+
+void UnlinkSelected()
+{
+    RegexApplied& applied = Applied();
+    for (const RegexLink& l : applied.links) {
+        const auto it = G->mShaderOverrideMap.find(l.hash);
+        if (it == G->mShaderOverrideMap.end()) continue;
+        EraseCommands(it->second.command_list.commands, l.pre);
+        EraseCommands(it->second.post_command_list.commands, l.post);
+        if (l.set_filter) it->second.filter_index = FLT_MAX;
+    }
+    {
+        std::lock_guard<std::mutex> l(g_regex_links.mtx);
+        if (g_regex_links.gen == g_generation)
+            for (const RegexLink& a : applied.links)
+                if (const auto own = g_regex_links.linked.find(a.hash); a.set_filter && own != g_regex_links.linked.end())
+                    own->second->link_command_lists_and_filter_index(a.hash);
+    }
+    size_t removed = 0;
+    for (const RegexLink& l : applied.links) {
+        if (!l.created) continue;
+        const auto it = G->mShaderOverrideMap.find(l.hash);
+        if (it == G->mShaderOverrideMap.end()) continue;
+        const ShaderOverride& so = it->second;
+        if (!so.command_list.commands.empty() || !so.post_command_list.commands.empty() || so.filter_index != FLT_MAX)
+            continue;
+        applied.taken_out.push_back(G->mShaderOverrideMap.extract(it));
+        ++removed;
+    }
+    logger::write("SHADERREGEX-DX12: turned off, %zu match(es) taken off, %zu shader(s) left without an override",
+        applied.links.size(), removed);
+    applied.links.clear();
+    RebuildOverrideHashes();
+}
+
+} // namespace
+
+void EnableShaderRegex(bool on)
+{
+    std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
+    if (g_regex_enabled.exchange(on, std::memory_order_release) == on || !g_loaded) return;
+    if (on)
+        ShaderRegexParsed();
+    else
+        UnlinkSelected();
+}
+
+bool ShaderRegexEnabled()
+{
+    return g_regex_enabled.load(std::memory_order_acquire);
+}
+
+void ShaderRegexParsed()
+{
+    Applied().links.clear();
+    Applied().taken_out.clear();
+    auto snap = std::make_shared<RegexSnap>();
+    snap->serial = g_regex_serial.load(std::memory_order_relaxed) + 1;
+    unsigned selecting = 0;
+    unsigned patching = 0;
+    std::wstring patch_names;
+    for (auto& kv : shader_regex_groups) {
+        RegexSnapGroup g;
+        g.key = kv.first;
+        for (const std::string& model : kv.second.shader_models)
+            if (model.size() > 1 && model[1] == 's' && g.stages.find(model[0]) == std::string::npos)
+                g.stages += model[0];
+        for (auto& pk : kv.second.patterns) {
+            g.patches |= pk.second.do_replace;
+            RegexFitPattern p;
+            p.code = pk.second.regex ? pcre2_code_copy(pk.second.regex) : nullptr;
+            if (!p.code) {
+                g.usable = false;
+                continue;
+            }
+            pcre2_jit_compile(p.code, PCRE2_JIT_COMPLETE | PCRE2_JIT_PARTIAL_HARD);
+            if (ShaderRegexPatternText(pk.second.regex, &p.text)) {
+                p.probe = RegexFitProbe(p.text);
+                p.needs_known = RegexFitNeeds(p.text, p.needs);
+            }
+            g.patterns.push_back(std::move(p));
+        }
+        if (!g.patches && !Linkable(kv.second)) g.usable = false;
+        if (g.usable && kv.second.patterns.empty()) {
+            g.usable = false;
+            logger::report("SHADERREGEX-DX12 [%ls] has no pattern: it names every shader of its model, not linked",
+                kv.second.ini_section.c_str());
+        }
+        if (g.usable && !g.patches) g.replacements = Replacements(kv.second);
+        if (g.usable && g.patches) {
+            g.own = std::make_unique<ShaderRegexGroup>();
+            g.own->ini_section = kv.second.ini_section;
+            g.own->shader_models = kv.second.shader_models;
+            g.own->temp_regs = kv.second.temp_regs;
+            g.own->declarations = kv.second.declarations;
+            for (auto& pk : kv.second.patterns) {
+                ShaderRegexPattern& p = g.own->patterns[pk.first];
+                p.regex = pcre2_code_copy(pk.second.regex);
+                if (!p.regex) {
+                    g.usable = false;
+                    break;
+                }
+                pcre2_jit_compile(p.regex, 0);
+                p.replace = pk.second.replace;
+                p.do_replace = pk.second.do_replace;
+                std::string text;
+                ShaderRegexPatternText(pk.second.regex, &text);
+                g.key_text += text + "\n" + p.replace + "\n";
+            }
+            for (const std::string& d : kv.second.declarations) g.key_text += d + "\n";
+            for (const std::string& t : kv.second.temp_regs) g.key_text += t + " ";
+        }
+        if (g.usable && g.patches) {
+            ++patching;
+            patch_names += (patch_names.empty() ? L"[" : L", [") + kv.second.ini_section + L"]";
+        } else if (g.usable)
+            ++selecting;
+        snap->groups.push_back(std::move(g));
+    }
+    {
+        std::lock_guard<std::mutex> l(g_regex_snap_mtx);
+        g_regex_snap = snap;
+    }
+    g_regex_serial.store(snap->serial, std::memory_order_release);
+    g_regex_state.store((int)(selecting || patching ? ShaderRegexState::Yes : ShaderRegexState::No),
+        std::memory_order_release);
+    if (selecting || patching)
+        logger::write("SHADERREGEX-DX12: %u group(s) select shaders by their DX11 view; %u change shader code and are "
+                      "patched into pixel shaders for the port's draws%s%ls",
+            selecting, patching, patching ? ": " : "", patch_names.c_str());
+}
+
+ShaderRegexState ShaderRegexWanted(unsigned* serial)
+{
+    if (serial) *serial = g_regex_serial.load(std::memory_order_acquire);
+    const ShaderRegexState parsed = (ShaderRegexState)g_regex_state.load(std::memory_order_acquire);
+    return parsed == ShaderRegexState::Yes && !ShaderRegexEnabled() ? ShaderRegexState::Off : parsed;
+}
+
+bool ShaderRegexSelect(const ShaderRegexInput* shaders, size_t n, unsigned serial)
+{
+    const std::shared_ptr<RegexSnap> snap = RegexSnapNow();
+    if (!snap || snap->serial != serial) return false;
+    std::vector<std::pair<size_t, size_t>> hits;
+    for (size_t s = 0; s < n; ++s) {
+        if (!shaders[s].view) continue;
+        std::vector<size_t> yes;
+        const RegexSnapGroup* maybe = nullptr;
+        for (size_t gi = 0; gi < snap->groups.size(); ++gi) {
+            const RegexSnapGroup& g = snap->groups[gi];
+            if (!g.usable || g.patches || g.stages.find(shaders[s].stage) == std::string::npos) continue;
+            bool by_body = false;
+            const RegexFit fit = RegexGroupFit(g.patterns, *shaders[s].view, shaders[s].body, &by_body);
+            if (fit == RegexFit::Yes) {
+                const std::wstring why = by_body ? ReplacementDiffers(g, shaders[s].body) : std::wstring();
+#ifdef WWMI_DEBUG
+                if (!g.replacements.empty())
+                    logger::report("SHADERREGEX-DX12 [%ls] fits %c%c %016llx %s, %zu replacement(s), %zu target "
+                                   "component(s) written: %ls",
+                        g.key.c_str(), shaders[s].stage, 's', (unsigned long long)shaders[s].hash,
+                        by_body ? "by its body" : "by its view", g.replacements.size(),
+                        shaders[s].body ? shaders[s].body->stores.size() : (size_t)0,
+                        why.empty() ? L"linked" : why.c_str());
+#endif
+                if (why.empty())
+                    yes.push_back(gi);
+                else if (snap->groups[gi].declined++ == 0)
+                    logger::write("SHADERREGEX-DX12 [%ls] matches the view of %c%c %016llx but is not linked to it: "
+                                  "%ls (first shader declined)",
+                        g.key.c_str(), shaders[s].stage, 's', (unsigned long long)shaders[s].hash, why.c_str());
+            } else if (fit == RegexFit::Maybe && !maybe)
+                maybe = &g;
+        }
+        if (!maybe) {
+            for (size_t gi : yes) hits.emplace_back(s, gi);
+            continue;
+        }
+        for (size_t gi : yes)
+            if (snap->groups[gi].held++ == 0)
+                logger::write("SHADERREGEX-DX12 [%ls] matches the view of %c%c %016llx but is not linked to it: [%ls] "
+                              "may match it too through instructions its body cannot settle (first shader held)",
+                    snap->groups[gi].key.c_str(), shaders[s].stage, 's', (unsigned long long)shaders[s].hash,
+                    maybe->key.c_str());
+    }
+    if (hits.empty()) return true;
+    std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
+    if (g_regex_serial.load(std::memory_order_acquire) != serial || !ShaderRegexEnabled()) return false;
+    bool new_override = false;
+    for (const auto& [s, gi] : hits) {
+        RegexSnapGroup& g = snap->groups[gi];
+        const auto it = shader_regex_groups.find(g.key);
+        if (it == shader_regex_groups.end()) continue;
+        const uint64_t partner = shaders[s].paired;
+        const uint64_t hash = partner && G->mShaderOverrideMap.count(partner) ? partner : shaders[s].hash;
+        new_override |= G->mShaderOverrideMap.count(hash) == 0;
+        LinkSelected(it->second, hash);
+        if (g.linked++ == 0)
+            logger::write("SHADERREGEX-DX12 [%ls] matches the view of %c%c %016llx: linked (first shader)",
+                it->second.ini_section.c_str(), shaders[s].stage, 's', (unsigned long long)shaders[s].hash);
+    }
+    if (new_override) RebuildOverrideHashes();
+    return true;
+}
+
+bool ShaderRegexPlan(const ShaderRegexInput* shaders, size_t n, unsigned serial, std::vector<ShaderRegexPatch>& out)
+{
+    const std::shared_ptr<RegexSnap> snap = RegexSnapNow();
+    if (!snap || snap->serial != serial) return false;
+    for (size_t s = 0; s < n; ++s) {
+        if (!shaders[s].view || shaders[s].stage != 'p') continue;
+        const std::string& view = *shaders[s].view;
+        const std::string model = view.substr(0, view.find('\n'));
+        std::string text = RegexInsertProbe(view);
+        for (const RegexSnapGroup& g : snap->groups) {
+            if (!g.own || !g.usable || !g.own->shader_models.count(model)) continue;
+            const std::string before = text;
+            bool match = false;
+            bool patch = false;
+            g.own->apply_regex_patterns(&text, &match, &patch);
+            if (!match) {
+                text = before;
+                continue;
+            }
+            if (!patch) continue;
+            ShaderRegexPatch p;
+            p.hash = shaders[s].hash;
+            p.group = g.own->ini_section;
+            p.key_text = g.key_text;
+            if (!RegexInsertFromPatch(before, text, p.insert, p.why)) p.insert = RegexInsert();
+            out.push_back(std::move(p));
+        }
+    }
     return true;
 }
 
@@ -611,14 +1030,13 @@ void ForEachModIni(void (*cb)(const wchar_t*, const wchar_t*, const wchar_t*, vo
 {
     if (!g_loaded || !cb) return;
     std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
-    wchar_t base[MAX_PATH] = {};
-    MigotoPort::MigotoDir(base, MAX_PATH);
+    const std::wstring base = MigotoPort::MigotoDir();
     struct Ctx {
         std::wstring dir;
         std::vector<std::wstring> roots;
         void (*cb)(const wchar_t*, const wchar_t*, const wchar_t*, void*);
         void* user;
-    } ctx{ base, IncludeRecursiveRoots(std::wstring(base) + L"d3dx.ini"), cb, user };
+    } ctx{ base, IncludeRecursiveRoots(base + L"d3dx.ini"), cb, user };
     PortForEachIniFile(
         [](const std::wstring& rel, const std::wstring& ns, void* u) {
             const Ctx* c = static_cast<const Ctx*>(u);

@@ -22,18 +22,22 @@
 #include "draw_parts.h"
 #include "draw_inject.h"
 #include "../mods/wwmi_mod.h"
-#include "../hooks/dxil_psv.h" // DxilSrvRegs -- A8-SKIP's PS texture count
+#include "../hooks/dxil_psv.h"
 #include "DrawCallInfo.h"
 #include "../addon/settings.h"
 #include "draw_toggles.h"
 #include "../rabbitfx/pso_clone.h"
 #include "../rabbitfx/pso_variant.h"
 #include "../rabbitfx/decensor_rest.h"
+#include "../rabbitfx/rfx_patched_ps.h"
 #include "../rabbitfx/rfx_patch.h"
 #include "../rabbitfx/rfx_patch_srvs.h"
+#include "../rabbitfx/regex_patch.h"
+#include "../core/fnv.h"
 #include "../rabbitfx/rfx_toggles.h"
 #include "../rabbitfx/weather_follow.h"
 #include "../textures/tex_toggles.h"
+#include "../migoto/dx12_bridge.h"
 #include "../migoto/dx12_pipeline.h"
 #include "../migoto/dx12_wrap.h"
 #include "../migoto/port_api.h"
@@ -52,7 +56,7 @@ static RfxGlowState WithSectionRfxMaps(const RfxGlowState& g, int dm, int comp, 
     const MigotoPort::PipeState& st = MigotoPort::State();
     const int si = MigotoPort::StageIndex('p');
     auto view = [&](unsigned reg) {
-        if ((int32_t)(st.srv_gen[si][reg] - srv_gen0) <= 0) return D3D12_CPU_DESCRIPTOR_HANDLE{ 0 };
+        if (!MigotoPort::SetSince(st.srv_gen[si][reg], srv_gen0)) return D3D12_CPU_DESCRIPTOR_HANDLE{ 0 };
         MigotoPort::WrapView* wv = st.srv[si][reg] ? MigotoPort::AsWrapView(st.srv[si][reg]) : nullptr;
         return (wv && wv->kind == 't') ? wv->cpu : D3D12_CPU_DESCRIPTOR_HANDLE{ 0 };
     };
@@ -89,7 +93,7 @@ static SectionMatcap SectionMatcapMaps(int dm, int comp, uint32_t srv_gen0)
     const int si = MigotoPort::StageIndex('p');
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned reg = kRfxMatcapIniReg + i;
-        if ((int32_t)(st.srv_gen[si][reg] - srv_gen0) <= 0) continue;
+        if (!MigotoPort::SetSince(st.srv_gen[si][reg], srv_gen0)) continue;
         MigotoPort::WrapView* wv = st.srv[si][reg] ? MigotoPort::AsWrapView(st.srv[si][reg]) : nullptr;
         if (wv && wv->kind == 't') m.tex[i] = wv->cpu;
     }
@@ -111,6 +115,60 @@ static SectionMatcap SectionMatcapMaps(int dm, int comp, uint32_t srv_gen0)
     return m;
 }
 
+// A component's [CustomShader] draw (blend state, no shaders) on a game pixel shader a [ShaderRegex*] group patched:
+// the game's pipeline with the section's blend and the patched shader. `binds`: the textures the patch added, read
+// from the section's ps-t registers, at the registers the patched shader reads them. Null (drawn with the game's
+// shader) when no patch is built, or the draw's first SRV table does not reach those registers.
+static ID3D12PipelineState* RegexPatchedPso(reshade::api::command_list* cmd_list, ID3D12GraphicsCommandList* cl,
+    uint64_t src_pso, const D3D11_BLEND_DESC& blend, std::vector<WclSlotOvr>& binds)
+{
+    uint64_t vs = 0;
+    uint64_t ps = 0;
+    uint64_t gs = 0;
+    g_pipelines.BoundHashes(src_pso, &vs, &ps, &gs);
+    std::vector<RegexDxilSrv> srvs;
+    uint64_t code_hash = 0;
+    const bool decensor = DecensorOn() && g_patched_ps.Decensored(src_pso);
+    const CodeBlob code = ps ? g_regex_patch.Patched(ps, decensor, &srvs, &code_hash) : CodeBlob();
+    if (!code) return nullptr;
+    const int key = (int)((ps ^ (ps >> 32)) & 0x7fffffff);
+    D3D12_CPU_DESCRIPTOR_HANDLE null_tex{ 0 };
+    D3D12_CPU_DESCRIPTOR_HANDLE null_buf{ 0 };
+    if (!g_rfx_patch_srvs.NullSrvs(&null_tex, &null_buf)) return nullptr;
+    const MigotoPort::PipeState& st = MigotoPort::State();
+    const int si = MigotoPort::StageIndex('p');
+    unsigned top = 0;
+    for (const RegexDxilSrv& s : srvs) {
+        MigotoPort::WrapView* wv = s.declared < MigotoPort::kMaxSRV && st.srv[si][s.declared]
+            ? MigotoPort::AsWrapView(st.srv[si][s.declared])
+            : nullptr;
+        const bool have = wv && wv->kind == 't' && wv->res && wv->cpu.ptr;
+        if (have) MigotoPort::TransitionResource(cl, wv->res, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        binds.push_back({ (int)s.placed, have ? wv->cpu : null_tex, false });
+        if (s.placed > top) top = s.placed;
+    }
+    unsigned base = 0;
+    unsigned count = 0;
+    if (!g_rfx_bind.Param0Covers(cmd_list, top, &base, &count)) {
+        if (DiagOnce("REGEXPATCH-WINDOW", key))
+            logger::write("REGEXPATCH ps=%016llx: the patch reads t%u, the draw's first SRV table is t%u x%u -- drawn "
+                          "with the game's shader",
+                (unsigned long long)ps, top, base, count);
+        binds.clear();
+        return nullptr;
+    }
+    MigotoPort::ModPipeline mp;
+    mp.game_shaders = true;
+    mp.code[4] = code->data();
+    mp.code_size[4] = code->size();
+    mp.blend = &blend;
+    mp.root_signature = reinterpret_cast<ID3D12RootSignature*>(g_command_lists.GfxLayout(cmd_list));
+    mp.key = (code_hash ^ Fnv1a64(&blend, sizeof blend)) | 1ull;
+    ID3D12PipelineState* pso = g_pso_variants.ModShaders(cmd_list->get_device(), src_pso, mp);
+    if (!pso) binds.clear();
+    return pso;
+}
+
 void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
 {
     DrawContext& ctx = run.ctx;
@@ -122,9 +180,8 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
         ? RfxGlowState{}
         : WithSectionRfxMaps(run.rfx.glow, dm, wc ? (int)wc->index : -1, run.hk.srv_gen0);
     const RfxTexLatch rfx_tex = g_tex_toggles.disable ? RfxTexLatch{} : run.rfx.tex;
-    const SectionMatcap matcap = g_tex_toggles.disable
-        ? SectionMatcap{}
-        : SectionMatcapMaps(dm, wc ? (int)wc->index : -1, run.hk.srv_gen0);
+    const SectionMatcap matcap =
+        g_tex_toggles.disable ? SectionMatcap{} : SectionMatcapMaps(dm, wc ? (int)wc->index : -1, run.hk.srv_gen0);
     reshade::api::command_list* const cmd_list = da.cmd_list;
     ID3D12GraphicsCommandList* const d3d12_cl = da.d3d12_cl;
     const uint32_t index_count = da.index_count;
@@ -136,41 +193,26 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
     MergedComp* const mc = dc.mc;
     PROF(PROF_DI_PsDraw);
     (void)b2;
-    auto a8_note = [&](uint64_t pso) {
-        uint64_t ps_hash = 0;
-        cmd_list->get_private_data(s_iid_ps_hash, &ps_hash);
-        static std::mutex s_mtx;
-        static std::unordered_set<uint64_t> s_seen;
-        {
-            std::lock_guard l(s_mtx);
-            if (s_seen.size() >= 256 || !s_seen.insert(vs_hash ^ (ps_hash * 0x9E3779B97F4A7C15ull)).second) return;
-        }
-        const DxilSrvRegs pr = g_pipelines.SrvRegs(pso, 'p');
-        int srvs = 0;
-        for (unsigned r = 0; r < 128; ++r) srvs += pr.has(r) ? 1 : 0;
-        logger::write("A8-SKIP mod=%d comp=%d vs=%016llx ps=%016llx pso=%llx rtv=%u dsv=%d idx=%u+%u ps_srvs=%d%s%s",
-            dm, mc ? mc->comp_idx : -1, (unsigned long long)vs_hash, (unsigned long long)ps_hash,
-            (unsigned long long)pso, draw_rt.rtv_count, (int)draw_rt.has_dsv, s2, c, srvs, pr.parsed ? "" : " (no PSV)",
-            pr.unbounded ? " +unbounded" : "");
-    };
     if (c == 0xFFFFFFFFu) {
         c = index_count;
         s2 = first_index;
     } // drawindexed=auto
     if (mc && mc->hide) return;
-    if (g_settings.hide_outline) { // A8: the outline shell is the front-culling pass
-        reshade::api::cull_mode cm = reshade::api::cull_mode::none;
-        const uint64_t pso = g_command_lists.Gfx(cmd_list).gfx_pso;
-        if (g_pipelines.CullMode(pso, &cm) && cm == reshade::api::cull_mode::front) {
-            a8_note(pso);
-            return;
-        }
-    }
     MigotoPort::FlushUavBarriers(d3d12_cl);
     const VfRestore vf_restore = g_rt_draw.SkinDraw(cmd_list, d3d12_cl, dm, wc, c, s2, first_index, index_count, vertex_offset,
         vs_hash, dc.b4_va, dc.b4_root, run.rtpal_no_merge);
     const MigotoPort::LayoutOverride layout_ovr = MigotoPort::State().layout_override;
     ID3D12PipelineState* blend_pso = nullptr;
+    ID3D12PipelineState* regex_pso = nullptr;
+    std::vector<WclSlotOvr> regex_binds;
+    const auto set_blend_factor = [&] {
+        const FLOAT* bf = MigotoPort::State().blend_factor;
+        float fac[4];
+        for (int i2 = 0; i2 < 3; ++i2)
+            fac[i2] = (g_draw_toggles.custom_blend_factor >= 0.f) ? g_draw_toggles.custom_blend_factor : bf[i2];
+        fac[3] = bf[3];
+        d3d12_cl->OMSetBlendFactor(fac);
+    };
     uint64_t restore_pso = 0;
     MigotoPort::StateDesc* cs_blend = MigotoPort::AsStateDesc(MigotoPort::State().blend);
     if (cs_blend) {
@@ -182,14 +224,10 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
             }
             blend_pso = g_pso_variants.BlendFromDesc(cmd_list->get_device(), restore_pso, &cs_blend->blend,
                 MigotoPort::State().blend_factor, DecensorOn());
+            regex_pso = RegexPatchedPso(cmd_list, d3d12_cl, restore_pso, cs_blend->blend, regex_binds);
             if (blend_pso) {
                 d3d12_cl->SetPipelineState(blend_pso);
-                const FLOAT* bf = MigotoPort::State().blend_factor;
-                float fac[4];
-                for (int i2 = 0; i2 < 3; ++i2)
-                    fac[i2] = (g_draw_toggles.custom_blend_factor >= 0.f) ? g_draw_toggles.custom_blend_factor : bf[i2];
-                fac[3] = bf[3];
-                d3d12_cl->OMSetBlendFactor(fac);
+                set_blend_factor();
                 ++g_draw_stats.custom_blend_bound_count;
             }
             if (g_debug) {
@@ -232,7 +270,7 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
     std::vector<WclSlotOvr> rfxp_binds;
     const bool rfx_censor = DecensorOn();
     if (g_rfx_toggles.patch && (rfx_glow.fxmap.ptr || rfx_glow.active || matcap.armed) && !dc.full_shadow) {
-        if (blend_pso) {
+        if (blend_pso || regex_pso) {
             if (DiagOnce("RFXPATCH-BLEND", CompKey(dm, wc ? (int)wc->index : 0)))
                 logger::write(
                     "RFXPATCH mod=%d comp=%d: a blend variant is active on this draw -- the patch is not applied to it",
@@ -304,7 +342,28 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
         for (unsigned r = 0; r < 4; ++r)
             if (ps_regs.reads(r)) ps_reads |= (uint8_t)(1u << r);
         tbind = g_rfx_bind.DecideAndBind(cmd_list, d3d12_cl, dm, wc ? (int)wc->index : -1, rfx_tex.d, rfx_tex.n, rfx_tex.l,
-            rfx_tex.m, draw_rt.rtv_count >= 4, ps_reads, rfxp_pso ? &rfxp_binds : nullptr);
+            rfx_tex.m, draw_rt.rtv_count >= 4, ps_reads,
+            rfxp_pso ? &rfxp_binds
+                : regex_pso ? &regex_binds
+                            : nullptr);
+    }
+    if (regex_pso) {
+        if (!tbind.applied) tbind = g_rfx_bind.Apply(cmd_list, d3d12_cl, regex_binds, /*guard_bindless*/ false);
+        const int key = (int)(((restore_pso ^ (restore_pso >> 32)) * 31u) & 0x7fffffff);
+        if (tbind.applied) {
+            d3d12_cl->SetPipelineState(regex_pso);
+            if (!blend_pso) set_blend_factor();
+            if (g_debug && DiagOnce("REGEXPATCH-DRAW", key))
+                logger::write("REGEXPATCH draw mod=%d comp=%d pso=%llx: the section's [CustomShader] draws the "
+                              "[ShaderRegex*] patch of the game's pixel shader (%zu added texture(s))",
+                    dm, wc ? (int)wc->index : -1, (unsigned long long)restore_pso, regex_binds.size());
+        } else {
+            if (g_debug && DiagOnce("REGEXPATCH-NOBIND", key))
+                logger::write("REGEXPATCH draw mod=%d comp=%d pso=%llx: no shadow table for the added textures "
+                              "(RABBITFX-BAIL above) -- drawn with the game's shader",
+                    dm, wc ? (int)wc->index : -1, (unsigned long long)restore_pso);
+            regex_pso = nullptr;
+        }
     }
     if (rfxp_pso) {
         if (!tbind.applied) tbind = g_rfx_bind.Apply(cmd_list, d3d12_cl, rfxp_binds, /*guard_bindless*/ false);
@@ -502,6 +561,17 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
         }
         const int gt = g_gpu_timer.Begin(d3d12_cl, GT_SectionDraw);
         void* const hp = HotPath::GpuBracketBegin(d3d12_cl, GT_SectionDraw);
+#ifdef WWMI_DEBUG
+        if (g_debug) {
+            uint64_t mark_ps = 0;
+            cmd_list->get_private_data(s_iid_ps_hash, &mark_ps);
+            char mark[104];
+            snprintf(mark, sizeof mark, "x23 m%d c%d ps=%016llx vs=%016llx rfxpso=%llx n=%u", dm,
+                wc ? (int)wc->index : -1, (unsigned long long)mark_ps, (unsigned long long)vs_hash,
+                (unsigned long long)(uintptr_t)rfxp_pso, c);
+            RemovalPin::Mark(d3d12_cl, mark);
+        }
+#endif
         d3d12_cl->DrawIndexedInstanced(c, 1, s2, 0, first_instance);
         ++t_x23_injected;
         HotPath::GpuBracketEnd(d3d12_cl, hp);
@@ -517,7 +587,7 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
         d3d12_cl->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(g_command_lists.Gfx(cmd_list).gfx_restore()));
     if (layout_pso)
         d3d12_cl->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(g_command_lists.Gfx(cmd_list).gfx_restore()));
-    if (blend_pso && restore_pso) {
+    if ((blend_pso || regex_pso) && restore_pso) {
         const CmdState& gs = g_command_lists.Gfx(cmd_list);
         d3d12_cl->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(gs.gfx_restore()));
         const float def[4] = { 1.f, 1.f, 1.f, 1.f };

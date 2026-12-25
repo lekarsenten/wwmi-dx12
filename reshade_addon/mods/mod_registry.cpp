@@ -84,6 +84,16 @@ uint32_t ModRegistry::ClaimAge(int mod_id) const
     return f == 0 ? 0xFFFFFFFFu : (uint32_t)(g_frame_id - f);
 }
 
+bool ModRegistry::ShareMesh(int a, int b)
+{
+    for (const MergedComp& mc : Comps().All()) {
+        if (mc.mod_id != a) continue;
+        for (const int s : mc.with)
+            if (Comps().At(s).mod_id == b) return true;
+    }
+    return false;
+}
+
 void ModRegistry::Build()
 {
     parse_gen_ = PortApi::LoadGeneration();

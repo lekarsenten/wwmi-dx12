@@ -70,11 +70,17 @@
 #include "util.h"          // parse_enum_option_string
 #include "DLLMainHook.h"   // cHookMgr
 #include "../core/log.h" // our logger, which LogOverlay is routed to
+#include "log.h"         // LogInfo / vLogInfo, as ShaderRegex.cpp logs
+#include "port_api_internal.h" // ShaderRegexPatternText
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <iterator>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 
 Globals  StaticG;
 Globals* G = &StaticG;
@@ -209,21 +215,262 @@ int parse_ini_profile_line(std::wstring*, std::wstring*)
     return 0;
 }
 
+// ---- ShaderRegex.cpp :12-326, PORTED: the patterns compile, match and replace as on DX11. The text they run on
+// is a DX11-style view of the DX12 shader (rabbitfx/regex_view), not the shader itself.
+static void log_pcre2_error_nonl(int err, const char* fmt, ...)
+{
+    PCRE2_UCHAR buf[120];
+    va_list ap;
+
+    pcre2_get_error_message(err, buf, sizeof(buf));
+
+    va_start(ap, fmt);
+    vLogInfo(fmt, ap);
+    va_end(ap);
+
+    LogInfo(": %s\n", buf);
+}
+
+static bool find_dcl_end(std::string* asm_text, size_t* dcl_end_pos)
+{
+    *dcl_end_pos = asm_text->rfind("\ndcl_");
+    *dcl_end_pos = asm_text->find("\n", *dcl_end_pos + 1);
+
+    if (*dcl_end_pos == std::string::npos) {
+        LogInfo("WARNING: Unable to locate end of shader declarations!\n");
+        return false;
+    }
+
+    return true;
+}
+
+static bool insert_declarations(std::string* asm_text, ShaderRegexDeclarations* declarations)
+{
+    std::string insert_str;
+    size_t dcl_end = 0;
+    bool patch = false;
+
+    if (!find_dcl_end(asm_text, &dcl_end)) return false;
+
+    for (auto i = declarations->begin(); i != declarations->end(); i++) {
+        insert_str = std::string("\n") + *i;
+
+        if (asm_text->find(insert_str + std::string("\n")) != std::string::npos) continue;
+
+        asm_text->insert(dcl_end, insert_str);
+        dcl_end += insert_str.size();
+
+        patch = true;
+    }
+
+    return patch;
+}
+
+static bool find_dcl_temps(std::string* asm_text, size_t* dcl_temps_pos)
+{
+    *dcl_temps_pos = asm_text->find("\ndcl_temps ", 0);
+    return *dcl_temps_pos != std::string::npos;
+}
+
+static unsigned get_dcl_temps(std::string* asm_text)
+{
+    size_t dcl_temps = 0;
+
+    if (!find_dcl_temps(asm_text, &dcl_temps)) return 0;
+
+    return (unsigned)stoul(asm_text->substr(dcl_temps + 10, 4));
+}
+
+static bool update_dcl_temps(std::string* asm_text, size_t new_val)
+{
+    size_t dcl_temps = 0;
+    size_t dcl_temps_end = 0;
+    size_t dcl_end = 0;
+    std::string insert_str;
+
+    if (find_dcl_temps(asm_text, &dcl_temps)) {
+        dcl_temps += 11;
+        dcl_temps_end = asm_text->find("\n", dcl_temps);
+        asm_text->replace(dcl_temps, dcl_temps_end - dcl_temps, std::to_string(new_val));
+        return true;
+    }
+
+    if (!find_dcl_end(asm_text, &dcl_end)) return false;
+
+    insert_str = std::string("\ndcl_temps ") + std::to_string(new_val);
+    asm_text->insert(dcl_end, insert_str);
+
+    return true;
+}
+
+namespace {
+
+struct PatternTexts {
+    std::mutex mtx;
+    std::unordered_map<const void*, std::string> by_code;
+};
+
+PatternTexts& Texts()
+{
+    static PatternTexts* const t = new PatternTexts;
+    return *t;
+}
+
+} // namespace
+
+bool PortApi::ShaderRegexPatternText(const void* code, std::string* out)
+{
+    PatternTexts& t = Texts();
+    std::lock_guard<std::mutex> l(t.mtx);
+    const auto it = t.by_code.find(code);
+    if (it == t.by_code.end()) return false;
+    *out = it->second;
+    return true;
+}
+
 ShaderRegexPattern::ShaderRegexPattern()
     : regex(nullptr),
       do_replace(false)
 {}
 ShaderRegexPattern::~ShaderRegexPattern()
 {
-    if (regex) pcre2_code_free(regex);
+    if (!regex) return;
+    {
+        PatternTexts& t = Texts();
+        std::lock_guard<std::mutex> l(t.mtx);
+        t.by_code.erase(regex);
+    }
+    pcre2_code_free(regex);
 }
 
-bool ShaderRegexPattern::compile(std::string*)
+bool ShaderRegexPattern::compile(std::string* pattern)
 {
-    LogOverlay(LOG_NOTICE, "[ShaderRegex] patterns are not applied on DX12: shader assembly cannot be rewritten "
-                           "because DXIL is signed bitcode. The section's filter_index and command lists are kept "
-                           "for the shaders the addon patches itself.\n");
+    uint32_t name_table_entry_size = 0;
+    uint32_t name_table_count = 0;
+    PCRE2_SPTR name_table = nullptr;
+    PCRE2_SIZE err_off = 0;
+    int err = 0;
+
+    regex = pcre2_compile((PCRE2_SPTR)pattern->c_str(), pattern->length(), PCRE2_CASELESS | PCRE2_MULTILINE, &err,
+        &err_off, NULL);
+    if (!regex) {
+        log_pcre2_error_nonl(err, "  WARNING: PCRE2 regex compilation failed at offset %u", (unsigned)err_off);
+        return false;
+    }
+
+    pcre2_jit_compile(regex, 0);
+    {
+        PatternTexts& t = Texts();
+        std::lock_guard<std::mutex> l(t.mtx);
+        t.by_code[regex] = *pattern;
+    }
+
+    pcre2_pattern_info(regex, PCRE2_INFO_NAMECOUNT, &name_table_count);
+    pcre2_pattern_info(regex, PCRE2_INFO_NAMEENTRYSIZE, &name_table_entry_size);
+    pcre2_pattern_info(regex, PCRE2_INFO_NAMETABLE, &name_table);
+
+    static_assert(PCRE2_CODE_UNIT_WIDTH == 8, "Need to fix name table parsing for non-8bit pcre2");
+    for (uint32_t i = 0; i < name_table_count; i++)
+        named_capture_groups.insert(std::string((const char*)(name_table + name_table_entry_size * i + 2)));
+
     return true;
+}
+
+bool ShaderRegexPattern::matches(std::string* asm_text)
+{
+    pcre2_match_data* match_data = pcre2_match_data_create_from_pattern(regex, NULL);
+    const int rc = pcre2_match(regex, (PCRE2_SPTR)asm_text->c_str(), asm_text->length(), 0, 0, match_data, NULL);
+    if (rc < 0 && rc != PCRE2_ERROR_NOMATCH) log_pcre2_error_nonl(rc, "  WARNING: regex match error");
+    pcre2_match_data_free(match_data);
+    return rc >= 0;
+}
+
+static void replacement_search_and_replace(std::string& str, std::string* search, std::string* replace)
+{
+    for (size_t pos = str.find(*search); pos != std::string::npos; pos = str.find(*search, pos + 1)) {
+        if (pos > 0 && (str[pos - 1] == '$' || str[pos - 1] == '\\')) continue;
+
+        str.replace(pos, search->length(), *replace);
+    }
+}
+
+static void substitute_temp_regs(std::string& replacement, ShaderRegexTemps* temp_regs, unsigned dcl_temps)
+{
+    unsigned tmp_reg = dcl_temps;
+    std::string search_str;
+    std::string repl_str;
+
+    for (auto i = temp_regs->begin(); i != temp_regs->end(); i++, tmp_reg++) {
+        repl_str = std::string("r") + std::to_string(tmp_reg);
+
+        search_str = std::string("$") + *i;
+        replacement_search_and_replace(replacement, &search_str, &repl_str);
+
+        search_str = std::string("${") + *i + std::string("}");
+        replacement_search_and_replace(replacement, &search_str, &repl_str);
+    }
+}
+
+bool ShaderRegexPattern::patch(std::string* asm_text, ShaderRegexTemps* temp_regs, unsigned dcl_temps)
+{
+    static_assert(PCRE2_CODE_UNIT_WIDTH == 8, "Need to fix output buffer allocation for non-8bit pcre2");
+
+    std::string replace_copy = replace;
+    substitute_temp_regs(replace_copy, temp_regs, dcl_temps);
+
+    const uint32_t options = PCRE2_SUBSTITUTE_EXTENDED;
+    pcre2_match_data* match_data = pcre2_match_data_create_from_pattern(regex, NULL);
+
+    PCRE2_SIZE output_size = asm_text->length() + replace_copy.length() + 1024;
+    std::vector<PCRE2_UCHAR> buf(output_size);
+    int rc = pcre2_substitute(regex, (PCRE2_SPTR)asm_text->c_str(), asm_text->length(), 0,
+        options | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH, match_data, NULL, (PCRE2_SPTR)replace_copy.c_str(),
+        replace_copy.length(), buf.data(), &output_size);
+
+    if (rc == PCRE2_ERROR_NOMEMORY) {
+        buf.assign(output_size, 0);
+        rc = pcre2_substitute(regex, (PCRE2_SPTR)asm_text->c_str(), asm_text->length(), 0, options, match_data, NULL,
+            (PCRE2_SPTR)replace_copy.c_str(), replace_copy.length(), buf.data(), &output_size);
+    }
+
+    bool patched = false;
+    if (rc < 0)
+        log_pcre2_error_nonl(rc, "  WARNING: regex replace error");
+    else if (rc > 0) {
+        *asm_text = std::string((const char*)buf.data(), output_size);
+        patched = true;
+    }
+
+    pcre2_match_data_free(match_data);
+    return patched;
+}
+
+void ShaderRegexGroup::apply_regex_patterns(std::string* asm_text, bool* match, bool* patch)
+{
+    unsigned dcl_temps = 0;
+
+    *match = true;
+    *patch = false;
+
+    if (!temp_regs.empty()) dcl_temps = get_dcl_temps(asm_text);
+
+    for (auto i = patterns.begin(); i != patterns.end(); i++) {
+        ShaderRegexPattern* pattern = &i->second;
+
+        if (pattern->do_replace)
+            *match = *patch = pattern->patch(asm_text, &temp_regs, dcl_temps);
+        else
+            *match = pattern->matches(asm_text);
+
+        if (!*match) {
+            *patch = false;
+            return;
+        }
+    }
+
+    if (*patch && !temp_regs.empty()) *patch = update_dcl_temps(asm_text, dcl_temps + temp_regs.size());
+
+    if (!declarations.empty()) *patch = insert_declarations(asm_text, &declarations) || *patch;
 }
 
 // PORTED from ShaderRegex.cpp ShaderRegexGroup::link_command_lists_and_filter_index :366-426.
@@ -278,9 +525,12 @@ void ShaderRegexGroup::link_command_lists_and_filter_index(UINT64 shader_hash)
         post_link = LinkCommandLists(&shader_override->post_command_list, &post_command_list, &ini_line);
 }
 
-bool ShaderRegexPattern::named_group_overlaps(ShaderRegexTemps&)
+bool ShaderRegexPattern::named_group_overlaps(ShaderRegexTemps& other_set)
 {
-    return false;
+    ShaderRegexTemps intersection;
+    std::set_intersection(named_capture_groups.begin(), named_capture_groups.end(), other_set.begin(),
+        other_set.end(), std::inserter(intersection, intersection.begin()));
+    return intersection.size() != 0;
 }
 
 namespace MigotoPort {

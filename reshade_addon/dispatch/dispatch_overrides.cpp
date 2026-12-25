@@ -83,7 +83,7 @@ DispatchVerdict RunDispatchOverrides(const DispatchArgs& da, SkU0Ident& ck)
                         ++md_sections_fired;
                         if (ddi.skip) {
                             ddi.skip = false;
-                            const bool own = (ck.owner == md);
+                            const bool own = ck.OwnedBy(md);
                             if (g_dispatch_toggles.honour_skip && own) skip_dispatch = true;
                             if (DiagOnce((const void*)&g_dispatch_toggles.honour_skip,
                                     md * 8 + (own ? 4 : 0) + (g_dispatch_toggles.honour_skip ? 2 : 0)))

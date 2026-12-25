@@ -76,6 +76,9 @@
     <ClCompile Include="reshade_addon\hooks\cmd_bind_hooks.cpp">
       <Filter>hooks</Filter>
     </ClCompile>
+    <ClCompile Include="reshade_addon\hooks\compute_restore.cpp">
+      <Filter>hooks</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\hooks\command_list_registry.cpp">
       <Filter>hooks</Filter>
     </ClCompile>
@@ -157,10 +160,16 @@
     <ClCompile Include="reshade_addon\draw\draw_restore.cpp">
       <Filter>draw</Filter>
     </ClCompile>
+    <ClCompile Include="reshade_addon\draw\game_vs_draw.cpp">
+      <Filter>draw</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\draw\draw_component.cpp">
       <Filter>draw</Filter>
     </ClCompile>
     <ClCompile Include="reshade_addon\draw\draw_skel_copies.cpp">
+      <Filter>draw</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\draw\skel_copy_match.cpp">
       <Filter>draw</Filter>
     </ClCompile>
     <ClCompile Include="reshade_addon\draw\draw_sectex.cpp">
@@ -181,7 +190,25 @@
     <ClCompile Include="reshade_addon\hooks\dxil_psv.cpp">
       <Filter>hooks</Filter>
     </ClCompile>
+    <ClCompile Include="reshade_addon\rabbitfx\dxil_text.cpp">
+      <Filter>rabbitfx</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\rabbitfx\rfx_dxil.cpp">
+      <Filter>rabbitfx</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\rabbitfx\regex_dxil.cpp">
+      <Filter>rabbitfx</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\rabbitfx\mod_pso_worker.cpp">
+      <Filter>rabbitfx</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\rabbitfx\regex_patch.cpp">
+      <Filter>rabbitfx</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\rabbitfx\regex_shaders.cpp">
+      <Filter>rabbitfx</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\rabbitfx\regex_view.cpp">
       <Filter>rabbitfx</Filter>
     </ClCompile>
     <ClCompile Include="reshade_addon\textures\tex_toggles.cpp">
@@ -448,6 +475,9 @@
     <ClCompile Include="reshade_addon\core\gpu_progress.cpp">
       <Filter>core</Filter>
     </ClCompile>
+    <ClCompile Include="reshade_addon\core\game_residency.cpp">
+      <Filter>core</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\core\vram_ledger.cpp">
       <Filter>core</Filter>
     </ClCompile>
@@ -475,6 +505,9 @@
     </ClInclude>
     <ClInclude Include="reshade_addon\rt\rt_draw.h">
       <Filter>rt</Filter>
+    </ClInclude>
+    <ClInclude Include="reshade_addon\core\handle_table.h">
+      <Filter>core</Filter>
     </ClInclude>
     <ClInclude Include="reshade_addon\rt\rt_hooks.h">
       <Filter>rt</Filter>
@@ -510,6 +543,9 @@
       <Filter>core</Filter>
     </ClInclude>
     <ClInclude Include="reshade_addon\core\gpu_progress.h">
+      <Filter>core</Filter>
+    </ClInclude>
+    <ClInclude Include="reshade_addon\core\game_residency.h">
       <Filter>core</Filter>
     </ClInclude>
     <ClInclude Include="reshade_addon\core\vram_ledger.h">

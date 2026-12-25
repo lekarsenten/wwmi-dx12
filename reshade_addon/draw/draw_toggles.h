@@ -18,6 +18,7 @@ struct DrawToggles {
     bool shadow_via_claim = true; // claim them instead; needs g_shadow_vanilla off
     bool push_game_vb = true;
     bool skel_copies = true; // one merged skeleton per copy of a character in a frame (B20)
+    bool skel_copies_one = false; // B27: every copy drawn with the main copy's skeleton, as DX11 draws them
     int dbg_comp5_suppress_rtv = -1; // bow A/B: drop comp5 passes with this rtv count
     bool skip_translucent_cloth = false; // bow A/B: drop the modded comp's 2-RT pass
     bool charvb_refuse_xmod = false;

@@ -132,6 +132,11 @@ void BridgeSetBackBuffer(ID3D12Resource* bb)
     t_bridge.back_buffer_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
 }
 
+void BridgeNoteUndrawn()
+{
+    if (t_depth) t_bridge.game.undrawn = true;
+}
+
 void BridgeSetGameBindings(const GameBindings& game)
 {
     if (t_depth) t_bridge.game = game;

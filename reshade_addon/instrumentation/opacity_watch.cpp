@@ -23,7 +23,7 @@ std::string Read(reshade::api::command_list* cmd_list, uint64_t layout, const Rf
     snprintf(name, sizeof name, "cb%u[%u].%c", (unsigned)r.reg, (unsigned)r.row, "xyzw"[r.comp & 3]);
     RegBind rb;
     g_layouts.WithRegMap(layout, [&](const LayoutRegMap& m) {
-        if (r.reg < std::size(m.b_ps)) rb = m.b_ps[r.reg];
+        rb = m.b_ps[r.reg];
     });
     if (rb.param >= 64) return std::string(name) + "=(no root)";
     if (rb.is_table) return std::string(name) + "=(table)";
@@ -110,7 +110,7 @@ void CbRowsWatch::NoteDraw(reshade::api::command_list* cmd_list)
     }
     RegBind rb;
     g_layouts.WithRegMap(g_command_lists.GfxLayout(cmd_list), [&](const LayoutRegMap& m) {
-        if (reg < std::size(m.b_ps)) rb = m.b_ps[reg];
+        rb = m.b_ps[reg];
     });
     std::string text;
     unsigned long long h = kFnv64Basis;

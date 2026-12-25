@@ -9,7 +9,6 @@
 #include "../addon/addon.h"
 #include "../addon/settings.h"
 #include "../rabbitfx/decensor_rest.h"
-#include "../rabbitfx/weather_follow.h"
 #include "resource_tracker.h"
 #include "../mods/component_table.h"
 #include "../mods/game_cb_reader.h"
@@ -23,15 +22,15 @@ void on_bind_pipeline(command_list* cmd_list, pipeline_stage type, pipeline pipe
     uint64_t vc = 0;
     uint64_t ps = 0;
     uint64_t gs = 0;
-    g_pipelines.BoundHashes(pipeline.handle, &vc, &ps, &gs); // lock-free
+    const bool compute = g_pipelines.BoundHashes(pipeline.handle, &vc, &ps, &gs); // lock-free
+    const bool ray_tracing = type == pipeline_stage::all_ray_tracing;
+    CmdState& st = g_command_lists.Gfx(cmd_list);
     if ((uint32_t)(type & pipeline_stage::vertex_shader) != 0) {
         cmd_list->set_private_data(s_iid_vs_hash, vc);
         // Track the bound graphics PSO so the custom-material path can derive a blend variant of it.
-        auto& st = g_command_lists.Gfx(cmd_list);
         st.gfx_pso = pipeline.handle;
         st.gfx_set = 0;
         if (ps) {
-            g_weather.NoteShaders(vc, ps, pipeline.handle);
             uint64_t pso = pipeline.handle;
             if (g_settings.hide_char_outlines) {
                 g_outline_hide.ReadNoted();
@@ -61,10 +60,13 @@ void on_bind_pipeline(command_list* cmd_list, pipeline_stage type, pipeline pipe
     }
     if ((uint32_t)(type & pipeline_stage::compute_shader) != 0) {
         cmd_list->set_private_data(s_iid_cs_hash, vc);
-        {
-            g_command_lists.Gfx(cmd_list).cmp_pso = pipeline.handle;
-        }
+        st.cmp_pso = pipeline.handle;
     }
+    if (ray_tracing) st.rt_pso = pipeline.handle;
+    st.last = ray_tracing ? CmdState::Bound::RayTracing
+        : !vc             ? CmdState::Bound::None
+        : compute         ? CmdState::Bound::Compute
+                          : CmdState::Bound::Graphics;
     if ((uint32_t)(type & pipeline_stage::pixel_shader) != 0) cmd_list->set_private_data(s_iid_ps_hash, ps);
     if ((uint32_t)(type & pipeline_stage::geometry_shader) != 0) cmd_list->set_private_data(s_iid_gs_hash, gs);
 }
@@ -194,22 +196,13 @@ bool ResolveBound(command_list* cmd_list, char stage, TargetClass kind, uint32_t
         const bool cs = (stage == 'c');
         switch (kind) {
         case TargetClass::ShaderResource:
-            if (reg >= std::size(m.t_cs))
-                bad_reg = true;
-            else
-                rb = cs ? m.t_cs[reg] : m.t_gfx[reg];
+            rb = cs ? m.t_cs[reg] : m.t_gfx[reg];
             break;
         case TargetClass::UnorderedAccessView:
-            if (reg >= std::size(m.u_cs))
-                bad_reg = true;
-            else
-                rb = cs ? m.u_cs[reg] : m.u_gfx[reg];
+            rb = cs ? m.u_cs[reg] : m.u_gfx[reg];
             break;
         case TargetClass::ConstantBuffer:
-            if (reg >= std::size(m.b_cs))
-                bad_reg = true;
-            else
-                rb = cs ? m.b_cs[reg] : m.b_gfx[reg];
+            rb = cs ? m.b_cs[reg] : m.b_gfx[reg];
             break;
         default: bad_reg = true; break;
         }
@@ -299,6 +292,21 @@ bool ResolveBound(command_list* cmd_list, char stage, TargetClass kind, uint32_t
     return true;
 }
 
+// Where this stage's root arguments are kept; nullptr: a null list's compute ones.
+static CmdRootArgs* RootArgsOf(command_list* cmd_list, shader_stage stages)
+{
+    if ((uint32_t)(stages & shader_stage::all_compute) == 0) return &g_command_lists.GfxRoot(cmd_list);
+    return g_command_lists.CmpRoot(cmd_list);
+}
+
+static void SetRootSignature(CmdRootArgs& g, uint64_t layout)
+{
+    if (g.layout == layout) return;
+    std::fill(std::begin(g.kind), std::end(g.kind), CmdRootArgs::kNone);
+    g.constant_count = 0;
+    g.layout = layout;
+}
+
 void on_push_descriptors(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t layout_param,
     const descriptor_table_update& update)
 {
@@ -311,16 +319,17 @@ void on_push_descriptors(command_list* cmd_list, shader_stage stages, pipeline_l
     if ((uint32_t)(stages & shader_stage::compute) != 0 || stages == shader_stage::all) {
         g_command_lists.CmpLayout(cmd_list) = layout.handle;
     }
-    if ((uint32_t)(stages & shader_stage::all_compute) == 0) {
-        CmdGfxRoot& g = g_command_lists.GfxRoot(cmd_list);
+    if (CmdRootArgs* const args = RootArgsOf(cmd_list, stages)) {
+        CmdRootArgs& g = *args;
         if (update.type == descriptor_type::buffer_shader_resource_view ||
+            update.type == descriptor_type::acceleration_structure ||
             update.type == descriptor_type::buffer_unordered_access_view) {
             g.kind[layout_param] =
-                update.type == descriptor_type::buffer_shader_resource_view ? CmdGfxRoot::kSrv : CmdGfxRoot::kUav;
+                update.type == descriptor_type::buffer_unordered_access_view ? CmdRootArgs::kUav : CmdRootArgs::kSrv;
             g.value[layout_param] = *static_cast<const uint64_t*>(update.descriptors);
         } else if (update.type == descriptor_type::constant_buffer) {
             const auto* range = static_cast<const buffer_range*>(update.descriptors);
-            g.kind[layout_param] = CmdGfxRoot::kCbv;
+            g.kind[layout_param] = CmdRootArgs::kCbv;
             g.value[layout_param] = range->buffer.handle
                 ? reinterpret_cast<ID3D12Resource*>(range->buffer.handle)->GetGPUVirtualAddress() + range->offset
                 : 0;
@@ -358,8 +367,10 @@ void on_push_descriptors(command_list* cmd_list, shader_stage stages, pipeline_l
 void on_push_constants(command_list* cmd_list, shader_stage stages, pipeline_layout, uint32_t layout_param,
     uint32_t first, uint32_t count, const void* values)
 {
-    if (g_addon.disabled || (uint32_t)(stages & shader_stage::all_compute) != 0 || layout_param >= 64) return;
-    CmdGfxRoot& g = g_command_lists.GfxRoot(cmd_list);
+    if (g_addon.disabled || layout_param >= 64) return;
+    CmdRootArgs* const args = RootArgsOf(cmd_list, stages);
+    if (!args) return;
+    CmdRootArgs& g = *args;
     const uint32_t* v = static_cast<const uint32_t*>(values);
     for (uint32_t i = 0; i < count && first + i < 64; ++i) {
         uint32_t k = 0;
@@ -424,22 +435,27 @@ void on_bind_descriptor_tables(command_list* cmd_list, shader_stage stages, pipe
     auto& state = g_command_lists.Gfx(cmd_list);
     const bool to_compute = ((uint32_t)(stages & shader_stage::all_compute) != 0);
     const uint32_t n = first < 64 ? std::min<uint32_t>(count, 64 - first) : 0;
-    CmdGfxRoot& g = g_command_lists.GfxRoot(cmd_list);
-    if ((!to_compute || !layout.handle) && count == 0 && g.layout != layout.handle) {
-        std::fill(std::begin(g.kind), std::end(g.kind), CmdGfxRoot::kNone);
-        g.constant_count = 0;
-        g.layout = layout.handle;
-    }
+    CmdRootArgs& g = g_command_lists.GfxRoot(cmd_list);
+    if ((!to_compute || !layout.handle) && count == 0) SetRootSignature(g, layout.handle);
+    CmdRootArgs* const c = to_compute ? RootArgsOf(cmd_list, stages) : nullptr;
+    if (c && count == 0) SetRootSignature(*c, layout.handle);
+#ifdef WWMI_DEBUG
+    if (c && count == 0) g_command_lists.Block(cmd_list)->cmp_put_back = false;
+#endif
     for (uint32_t i = 0; i < n; ++i) {
         RootParam& rp = state.root[first + i];
         rp.table = tables[i];
         if (!to_compute) {
-            g.kind[first + i] = CmdGfxRoot::kTable;
+            g.kind[first + i] = CmdRootArgs::kTable;
             g.value[first + i] = tables[i].handle;
         }
         NoteGameHeap(cmd_list, tables[i].handle);
         if (!to_compute) continue;
         rp.ctable = tables[i];
+        if (c) {
+            c->kind[first + i] = CmdRootArgs::kTable;
+            c->value[first + i] = tables[i].handle;
+        }
 #ifdef WWMI_DEBUG
         rp.ctable_note = { .layout = layout.handle, .frame = g_frame_id, .seq = ++state.ctable_seq_next };
 #endif

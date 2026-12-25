@@ -4,6 +4,14 @@
 #include "../hooks/command_list_registry.h"
 #include "../shapekeys/shapekey_chain.h" // SkU0Ident
 #include "../instrumentation/diag_gate.h"
+#ifdef WWMI_DEBUG
+#include <array>
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+#endif
 
 struct DispatchArgs {
     reshade::api::command_list* cmd_list;
@@ -29,3 +37,29 @@ void DispatchDiagStalker(const DispatchArgs& da, const CmdState& state); // disp
 
 bool on_dispatch(
     reshade::api::command_list* cmd_list, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z);
+
+#ifdef WWMI_DEBUG
+// Debug pipe `csruns`: the compute shaders the game ran in about two frames, and every ExecuteIndirect since start by
+// the kind of pipeline bound last. dispatch_diag.cpp.
+class DispatchWatch {
+public:
+    void NoteDirect(reshade::api::command_list* cmd_list, uint32_t groups);
+    void NoteIndirect(reshade::api::command_list* cmd_list);
+    // csruns all: starts recording; nothing: what was found.
+    std::string Command(const std::vector<std::string>& args);
+
+private:
+    struct Runs {
+        uint32_t direct = 0;
+        uint32_t indirect = 0;
+        uint32_t groups = 0; // the most one direct run had
+    };
+    void Record(reshade::api::command_list* cmd_list, uint32_t groups, bool indirect);
+    std::mutex mutex_;
+    std::atomic<bool> on_{ false };
+    uint32_t last_frame_ = 0;
+    std::map<uint64_t, Runs> runs_; // by shader hash, or by the pipeline's handle when its code was never seen
+    std::array<std::atomic<uint64_t>, 4> indirect_{}; // by CmdState::Bound
+};
+extern DispatchWatch g_dispatch_watch;
+#endif

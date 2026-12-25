@@ -1,6 +1,7 @@
 // draw_sectex.cpp -- see draw_sectex.h.
 #include "../addon_common.h"
 #include "draw_sectex.h"
+#include "draw_hook.h" // DrawVsOrPso
 #include "draw_toggles.h"
 #include "../core/utils.h"
 #include "../core/d3d12_size.h"
@@ -10,6 +11,7 @@
 #include "../hooks/cmd_bind_hooks.h"
 #include "../hooks/descriptor_shadow.h"
 #include "../hooks/pipeline_registry.h"
+#include "../hooks/resource_tracker.h"
 #include "../instrumentation/profiler.h"
 #include "../instrumentation/diag_arms.h"
 #include "../migoto/port_api.h"
@@ -45,7 +47,7 @@ static bool ForEachPsTexture(command_list* cmd_list, bool unread, const DxilSrvR
 {
     const uint64_t layh = g_command_lists.GfxLayout(cmd_list);
     RegBind t_ps[kSectionTexRegs];
-    if (!g_layouts.WithRegMap(layh, [&](const LayoutRegMap& m) { memcpy(t_ps, m.t_ps, sizeof t_ps); })) return false;
+    if (!g_layouts.WithRegMap(layh, [&](const LayoutRegMap& m) { m.t_ps.CopyTo(t_ps, kSectionTexRegs); })) return false;
     device* dev = cmd_list->get_device();
     const auto& root = g_command_lists.Gfx(cmd_list).root;
     for (unsigned r = 0; r < kSectionTexRegs; ++r) {
@@ -58,7 +60,7 @@ static bool ForEachPsTexture(command_list* cmd_list, bool unread, const DxilSrvR
         t.ts = TableStartOf(dev, root[b.param].table);
         if (!t.ts) continue;
         t.offset = b.offset;
-        if (!g_descriptors.Find({ t.ts.heap, t.ts.base + b.offset }, t.ri) || !t.ri.res) continue;
+        if (!g_descriptors.Find({ t.ts.heap, t.ts.base + b.offset }, t.ri) || !g_resources.ViewedLive(t.ri)) continue;
         fn(t);
     }
     return true;
@@ -77,7 +79,7 @@ void SectionTexturePublisher::CarryPsReads(const DrawArgs& da)
     if (pc.layout != layh || pc.layout_gen != gen) {
         const bool mapped = g_layouts.WithRegMap(layh, [&](const LayoutRegMap& m) {
             for (unsigned r = 0; r < kSectionTexRegs; ++r) {
-                const RegBind& b = m.t_ps[r];
+                const RegBind b = m.t_ps[r];
                 pc.param[r] = b.param < 64 && b.is_table ? b.param : 0xFF;
                 pc.offset[r] = b.offset;
             }
@@ -99,19 +101,38 @@ bool SectionTexturePublisher::CarryKey::operator<(const CarryKey& o) const
 
 struct SectionTexturePublisher::CarryMemo::PerSet : SetState {
     std::map<CarryKey, CarriedTexture> map;
+    std::unordered_map<ID3D12Resource*, ULONG> refs; // the map's entries naming each resource
     ~PerSet() override
     {
         for (auto& kv : map) kv.second.res->Release();
+    }
+    void Ref(ID3D12Resource* res)
+    {
+        res->AddRef();
+        ++refs[res];
+    }
+    void Unref(ID3D12Resource* res)
+    {
+        const auto it = refs.find(res);
+        if (it != refs.end() && --it->second == 0) refs.erase(it);
+        res->Release();
+    }
+    bool GameReleased(ID3D12Resource* res) const
+    {
+        const auto it = refs.find(res);
+        res->AddRef();
+        return res->Release() <= (it != refs.end() ? it->second : 0);
     }
 };
 
 void SectionTexturePublisher::CarryMemo::Remember(const CarryKey& k, ID3D12Resource* res, uint32_t hash, unsigned fmt)
 {
     std::lock_guard l(mutex_);
-    CarriedTexture& e = CurrentSet().State<PerSet>().map[k];
+    PerSet& ps = CurrentSet().State<PerSet>();
+    CarriedTexture& e = ps.map[k];
     if (e.res != res) {
-        res->AddRef();
-        if (e.res) e.res->Release();
+        ps.Ref(res);
+        if (e.res) ps.Unref(e.res);
         e.res = res;
     }
     e.hash = hash;
@@ -120,25 +141,31 @@ void SectionTexturePublisher::CarryMemo::Remember(const CarryKey& k, ID3D12Resou
     e.used_ms = GetTickCount64();
 }
 
-bool SectionTexturePublisher::CarryMemo::Recall(const CarryKey& k, CarriedTexture& out)
+SectionTexturePublisher::CarryMemo::Recalled SectionTexturePublisher::CarryMemo::Recall(
+    const CarryKey& k, CarriedTexture& out)
 {
     std::lock_guard l(mutex_);
-    std::map<CarryKey, CarriedTexture>& map = CurrentSet().State<PerSet>().map;
-    auto it = map.find(k);
-    if (it == map.end()) return false;
+    PerSet& ps = CurrentSet().State<PerSet>();
+    auto it = ps.map.find(k);
+    if (it == ps.map.end()) return Recalled::None;
+    if (ps.GameReleased(it->second.res)) {
+        out = it->second;
+        out.res = nullptr;
+        ps.Unref(it->second.res);
+        ps.map.erase(it);
+        return Recalled::Released;
+    }
     it->second.used_ms = GetTickCount64();
     out = it->second;
     out.res->AddRef();
-    return true;
+    return Recalled::Kept;
 }
 
 SectionTexturePublisher::Held SectionTexturePublisher::CarryMemo::Count()
 {
     std::lock_guard l(mutex_);
-    std::unordered_map<ID3D12Resource*, ULONG> refs;
-    for (const auto& kv : CurrentSet().State<PerSet>().map) ++refs[kv.second.res];
     Held h;
-    for (const auto& [res, ours] : refs) {
+    for (const auto& [res, ours] : CurrentSet().State<PerSet>().refs) {
         const uint64_t bytes = D3D12AllocationBytes(res);
         res->AddRef();
         const ULONG total = res->Release();
@@ -160,16 +187,11 @@ SectionTexturePublisher::Held SectionTexturePublisher::CarryHeld()
 SectionTexturePublisher::Swept SectionTexturePublisher::CarryMemo::Sweep(uint64_t now_ms)
 {
     std::lock_guard l(mutex_);
-    std::map<CarryKey, CarriedTexture>& map = CurrentSet().State<PerSet>().map;
-    std::unordered_map<ID3D12Resource*, ULONG> ours;
-    for (const auto& kv : map) ++ours[kv.second.res];
+    PerSet& ps = CurrentSet().State<PerSet>();
     std::unordered_map<ID3D12Resource*, bool> released;
-    for (const auto& [res, n] : ours) {
-        res->AddRef();
-        released[res] = res->Release() <= n;
-    }
+    for (const auto& kv : ps.refs) released[kv.first] = ps.GameReleased(kv.first);
     Swept s;
-    for (auto it = map.begin(); it != map.end();) {
+    for (auto it = ps.map.begin(); it != ps.map.end();) {
         ID3D12Resource* const res = it->second.res;
         const uint64_t used_ms = it->second.used_ms;
         const uint64_t idle = now_ms > used_ms ? now_ms - used_ms : 0;
@@ -177,14 +199,12 @@ SectionTexturePublisher::Swept SectionTexturePublisher::CarryMemo::Sweep(uint64_
             ++it;
             continue;
         }
-        ULONG& left = ours[res];
-        if (left == 1) {
+        if (ps.refs[res] == 1) {
             s.bytes += D3D12AllocationBytes(res);
             ++s.textures;
         }
-        --left;
-        res->Release();
-        it = map.erase(it);
+        ps.Unref(res);
+        it = ps.map.erase(it);
     }
     return s;
 }
@@ -204,6 +224,14 @@ void SectionTexturePublisher::SweepCarry()
     carry_total_bytes_.fetch_add(s.bytes, std::memory_order_relaxed);
     carry_swept_.textures += s.textures;
     carry_swept_.bytes += s.bytes;
+    const uint64_t refused = carry_refused_.load(std::memory_order_relaxed);
+    if (g_debug && refused != carry_refused_logged_ && now - carry_refused_log_ms_ >= kCarryLogMs) {
+        carry_refused_log_ms_ = now;
+        logger::write("SECTEX-CARRY-REFUSED: %llu carried game textures not bound this session, the game had "
+                      "released them (+%llu)",
+            (unsigned long long)refused, (unsigned long long)(refused - carry_refused_logged_));
+        carry_refused_logged_ = refused;
+    }
     if (!carry_swept_.textures || now - carry_log_ms_ < kCarryLogMs) return;
     carry_log_ms_ = now;
     logger::write("SECTEX-CARRY-SWEEP: let go of %u game textures (%.1f MiB) the game had released",
@@ -224,7 +252,7 @@ uint16_t SectionTexturePublisher::PublishCarried(
         const PsCarry::Slot& s = pc.slot[r];
         const TableStart ts = s.table.handle && s.gen == gen ? TableStartOf(dev, s.table) : TableStart{};
         ResInfo ri;
-        const bool listed = ts && g_descriptors.Find({ ts.heap, ts.base + s.offset }, ri) && ri.res;
+        const bool listed = ts && g_descriptors.Find({ ts.heap, ts.base + s.offset }, ri) && g_resources.ViewedLive(ri);
         CarriedTexture ct;
         if (listed) {
             const uint32_t resident = g_tex_identity.HashOf(reinterpret_cast<uint64_t>(ri.res));
@@ -236,13 +264,16 @@ uint16_t SectionTexturePublisher::PublishCarried(
                 ri.view_handle ? (unsigned)dev->get_resource_view_desc(resource_view{ ri.view_handle }).format : 0u;
             carry_memo_.Remember(key, ct.res, ct.hash, ct.fmt);
         }
-        const bool recalled = !listed && carry_memo_.Recall(key, ct);
+        const CarryMemo::Recalled rc = listed ? CarryMemo::Recalled::None : carry_memo_.Recall(key, ct);
+        const bool recalled = rc == CarryMemo::Recalled::Kept;
+        const bool refused = rc == CarryMemo::Recalled::Released;
+        if (refused) carry_refused_.fetch_add(1, std::memory_order_relaxed);
         if (listed || recalled) {
             PortApi::PushGameTexture('p', r, ct.res, ct.hash, ct.fmt);
             carried |= (uint16_t)(1u << r);
         }
         if (recalled) ct.res->Release();
-        const unsigned src = listed ? 1u : recalled ? 2u : 0u;
+        const unsigned src = listed ? 1u : recalled ? 2u : refused ? 3u : 0u;
         if (g_debug &&
             DiagChanged("SECTEX-CARRY",
                 (int)(((unsigned)CompKey(dm, comp) * 16u + r) ^ (unsigned)(ps_hash * 0x9E3779B97F4A7C15ull >> 40)),
@@ -251,8 +282,9 @@ uint16_t SectionTexturePublisher::PublishCarried(
                 g_frame_id, dm, comp, r, (unsigned long long)ps_hash,
                 listed         ? "the list's last character draw that read it, frame "
                     : recalled ? "nothing on this list; remembered from frame "
+                    : refused  ? "nothing on this list; NOT carried, the game released the one remembered from frame "
                                : "nothing on this list, nothing remembered, frame ",
-                recalled ? ct.frame : g_frame_id, ct.hash, ct.fmt);
+                recalled || refused ? ct.frame : g_frame_id, ct.hash, ct.fmt);
     }
     return carried;
 }
@@ -273,7 +305,7 @@ uint16_t SectionTexturePublisher::Publish(command_list* cmd_list, int dm, int co
             const TableStart& ts = t.ts;
             const ResInfo& ri = t.ri;
             const uint32_t resident = g_tex_identity.HashOf(reinterpret_cast<uint64_t>(ri.res));
-            if (read && resident) {
+            if (read && ps_regs.parsed && resident) {
                 const uint32_t to = g_tex_look.AtPlace(pass, r, resident,
                     PortApi::TextureHashHasSections(resident) ? resident : g_tex_lod.Known(resident));
                 if (to != 0) g_tex_look.LinkAtPlace(resident, to, (uint32_t)ri.res->GetDesc().Format);
@@ -344,23 +376,36 @@ TexDrawWatch g_tex_draw_watch;
 
 bool TexDrawWatch::Key::operator<(const Key& o) const
 {
-    return std::tie(ps, vs, reg, hash, indexed) < std::tie(o.ps, o.vs, o.reg, o.hash, o.indexed);
+    return std::tie(ps, vs, reg, hash, kind) < std::tie(o.ps, o.vs, o.reg, o.hash, o.kind);
 }
 
 void TexDrawWatch::Note(const DrawArgs& da)
 {
-    Record(da.cmd_list, da.vs_hash, da.index_count, true);
+    Record(da.cmd_list, da.vs_hash, da.index_count, DrawKind::Indexed);
+}
+
+void TexDrawWatch::NoteUnknown(command_list* cmd_list, uint32_t index_count)
+{
+    NoteBound(cmd_list, index_count, DrawKind::Indexed);
 }
 
 void TexDrawWatch::NoteNonIndexed(command_list* cmd_list, uint32_t vertex_count)
 {
-    if (!on_.load(std::memory_order_relaxed)) return;
-    uint64_t vs = 0;
-    cmd_list->get_private_data(s_iid_vs_hash, &vs);
-    Record(cmd_list, vs, vertex_count, false);
+    NoteBound(cmd_list, vertex_count, DrawKind::NonIndexed);
 }
 
-void TexDrawWatch::Record(command_list* cmd_list, uint64_t vs_hash, uint32_t count, bool indexed)
+void TexDrawWatch::NoteIndirect(command_list* cmd_list, uint32_t max_commands)
+{
+    NoteBound(cmd_list, max_commands, DrawKind::Indirect);
+}
+
+void TexDrawWatch::NoteBound(command_list* cmd_list, uint32_t count, DrawKind kind)
+{
+    if (!on_.load(std::memory_order_relaxed)) return;
+    Record(cmd_list, DrawVsOrPso(cmd_list), count, kind);
+}
+
+void TexDrawWatch::Record(command_list* cmd_list, uint64_t vs_hash, uint32_t count, DrawKind kind)
 {
     if (!on_.load(std::memory_order_relaxed)) return;
     uint32_t want = 0;
@@ -390,8 +435,14 @@ void TexDrawWatch::Record(command_list* cmd_list, uint64_t vs_hash, uint32_t cou
                 s.height = ti.height;
                 s.format = ti.format;
             }
-            hits.push_back({ Key{ ps, vs_hash, t.reg, hash, indexed }, s });
+            hits.push_back({ Key{ ps, vs_hash, t.reg, hash, kind }, s });
         });
+    if (hits.empty() && !want) {
+        Seen s;
+        s.draws = 1;
+        s.count = count;
+        hits.push_back({ Key{ ps, vs_hash, kNoTexture, 0, kind }, s });
+    }
     if (hits.empty()) return;
     std::lock_guard l(mutex_);
     if (!on_.load(std::memory_order_relaxed) || hash_ != want) return;
@@ -428,15 +479,19 @@ std::string TexDrawWatch::Command(const std::vector<std::string>& args)
         seen_.clear();
         on_.store(true);
         logger::write("PIPE: texdraws %s", args[0].c_str());
-        return all ? "recording every draw's ps-t0..t8 for about two frames"
+        return all ? "recording every draw and its ps-t0..t8 for about two frames"
                    : "watching draws for texture " + args[0] + " at ps-t0..t8";
     }
     std::string out;
     for (const auto& [k, s] : seen_) {
         char b[192];
-        std::snprintf(b, sizeof b, "ps=%016llx vs=%016llx t%u tex=%08x %ux%u fmt=%u draws=%u %s=%u frames=",
-            (unsigned long long)k.ps, (unsigned long long)k.vs, k.reg, k.hash, s.width, s.height, s.format, s.draws,
-            k.indexed ? "indices" : "vertices", s.count);
+        const std::string reg = k.reg == kNoTexture ? "-" : std::to_string(k.reg);
+        const char* const unit = k.kind == DrawKind::Indexed ? "indices"
+            : k.kind == DrawKind::NonIndexed                 ? "vertices"
+                                                             : "commands";
+        std::snprintf(b, sizeof b,
+            "ps=%016llx vs=%016llx t%s tex=%08x %ux%u fmt=%u draws=%u %s=%u frames=", (unsigned long long)k.ps,
+            (unsigned long long)k.vs, reg.c_str(), k.hash, s.width, s.height, s.format, s.draws, unit, s.count);
         out += b;
         for (size_t i = 0; i < s.frames.size(); ++i) {
             std::snprintf(b, sizeof b, i ? ",%u-%u" : "%u-%u", s.frames[i].first, s.frames[i].second);

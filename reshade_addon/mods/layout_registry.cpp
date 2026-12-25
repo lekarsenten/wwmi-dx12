@@ -321,14 +321,6 @@ void LayoutRegistry::Register(uint32_t count, const pipeline_layout_param* param
 
     {
         LayoutRegMap m;
-        auto put = [](RegBind* arr, size_t cap, uint32_t reg, uint8_t param, uint32_t off, bool tbl) {
-            if (reg >= cap) return; // beyond what we track; not an error
-            if (arr[reg].param != 0xFF) return; // FIRST declaration wins -- a later duplicate
-            // range would otherwise silently reassign it
-            arr[reg].param = param;
-            arr[reg].offset = off;
-            arr[reg].is_table = tbl;
-        };
         for (uint32_t i = 0; i < count && i < 64; ++i) {
             const auto& p = params[i];
 
@@ -346,18 +338,18 @@ void LayoutRegistry::Register(uint32_t count, const pipeline_layout_param* param
                     (r.visibility == shader_stage::all) || ((uint32_t)(r.visibility & shader_stage::pixel) != 0);
                 const uint32_t reg = (uint32_t)r.dx_register_index;
                 if (r.type == descriptor_type::constant_buffer) {
-                    if (cs) put(m.b_cs, 16, reg, (uint8_t)i, 0, false);
-                    if (gfx) put(m.b_gfx, 16, reg, (uint8_t)i, 0, false);
-                    if (vs) put(m.b_vs, 16, reg, (uint8_t)i, 0, false);
-                    if (ps) put(m.b_ps, 16, reg, (uint8_t)i, 0, false);
+                    if (cs) m.b_cs.Declare(reg, 1, { (uint8_t)i, 0, false });
+                    if (gfx) m.b_gfx.Declare(reg, 1, { (uint8_t)i, 0, false });
+                    if (vs) m.b_vs.Declare(reg, 1, { (uint8_t)i, 0, false });
+                    if (ps) m.b_ps.Declare(reg, 1, { (uint8_t)i, 0, false });
                 } else if (r.type == descriptor_type::shader_resource_view) {
-                    if (cs) put(m.t_cs, 128, reg, (uint8_t)i, 0, false);
-                    if (gfx) put(m.t_gfx, 128, reg, (uint8_t)i, 0, false);
-                    if (vs) put(m.t_vs, 128, reg, (uint8_t)i, 0, false);
-                    if (ps) put(m.t_ps, 128, reg, (uint8_t)i, 0, false);
+                    if (cs) m.t_cs.Declare(reg, 1, { (uint8_t)i, 0, false });
+                    if (gfx) m.t_gfx.Declare(reg, 1, { (uint8_t)i, 0, false });
+                    if (vs) m.t_vs.Declare(reg, 1, { (uint8_t)i, 0, false });
+                    if (ps) m.t_ps.Declare(reg, 1, { (uint8_t)i, 0, false });
                 } else if (r.type == descriptor_type::unordered_access_view) {
-                    if (cs) put(m.u_cs, 16, reg, (uint8_t)i, 0, false);
-                    if (gfx) put(m.u_gfx, 16, reg, (uint8_t)i, 0, false);
+                    if (cs) m.u_cs.Declare(reg, 1, { (uint8_t)i, 0, false });
+                    if (gfx) m.u_gfx.Declare(reg, 1, { (uint8_t)i, 0, false });
                 }
                 continue;
             }
@@ -368,8 +360,7 @@ void LayoutRegistry::Register(uint32_t count, const pipeline_layout_param* param
             for (uint32_t j = 0; j < nrange; ++j) {
                 descriptor_range r;
                 if (!LayoutParamRange(p, j, r)) break;
-                const uint32_t rcount = r.count;
-                if (rcount == 0xFFFFFFFFu || rcount > 4096u) continue; // unbounded/bindless: cannot enumerate
+                if (r.count == 0xFFFFFFFFu) continue; // unbounded: bindless
                 if (r.dx_register_space != 0) continue;
                 const bool cs =
                     (r.visibility == shader_stage::all) || ((uint32_t)(r.visibility & shader_stage::compute) != 0);
@@ -379,23 +370,21 @@ void LayoutRegistry::Register(uint32_t count, const pipeline_layout_param* param
                     (r.visibility == shader_stage::all) || ((uint32_t)(r.visibility & shader_stage::vertex) != 0);
                 const bool ps =
                     (r.visibility == shader_stage::all) || ((uint32_t)(r.visibility & shader_stage::pixel) != 0);
-                for (uint32_t k = 0; k < rcount; ++k) {
-                    const uint32_t reg = (uint32_t)r.dx_register_index + k;
-                    const uint32_t off = r.binding + k;
-                    if (r.type == descriptor_type::constant_buffer) {
-                        if (cs) put(m.b_cs, 16, reg, (uint8_t)i, off, true);
-                        if (gfx) put(m.b_gfx, 16, reg, (uint8_t)i, off, true);
-                        if (vs) put(m.b_vs, 16, reg, (uint8_t)i, off, true);
-                        if (ps) put(m.b_ps, 16, reg, (uint8_t)i, off, true);
-                    } else if (r.type == descriptor_type::shader_resource_view) {
-                        if (cs) put(m.t_cs, 128, reg, (uint8_t)i, off, true);
-                        if (gfx) put(m.t_gfx, 128, reg, (uint8_t)i, off, true);
-                        if (vs) put(m.t_vs, 128, reg, (uint8_t)i, off, true);
-                        if (ps) put(m.t_ps, 128, reg, (uint8_t)i, off, true);
-                    } else if (r.type == descriptor_type::unordered_access_view) {
-                        if (cs) put(m.u_cs, 16, reg, (uint8_t)i, off, true);
-                        if (gfx) put(m.u_gfx, 16, reg, (uint8_t)i, off, true);
-                    }
+                const uint32_t reg = (uint32_t)r.dx_register_index;
+                const RegBind at{ (uint8_t)i, r.binding, true };
+                if (r.type == descriptor_type::constant_buffer) {
+                    if (cs) m.b_cs.Declare(reg, r.count, at);
+                    if (gfx) m.b_gfx.Declare(reg, r.count, at);
+                    if (vs) m.b_vs.Declare(reg, r.count, at);
+                    if (ps) m.b_ps.Declare(reg, r.count, at);
+                } else if (r.type == descriptor_type::shader_resource_view) {
+                    if (cs) m.t_cs.Declare(reg, r.count, at);
+                    if (gfx) m.t_gfx.Declare(reg, r.count, at);
+                    if (vs) m.t_vs.Declare(reg, r.count, at);
+                    if (ps) m.t_ps.Declare(reg, r.count, at);
+                } else if (r.type == descriptor_type::unordered_access_view) {
+                    if (cs) m.u_cs.Declare(reg, r.count, at);
+                    if (gfx) m.u_gfx.Declare(reg, r.count, at);
                 }
             }
         }

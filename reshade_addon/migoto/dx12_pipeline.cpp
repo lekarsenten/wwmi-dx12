@@ -18,12 +18,15 @@
 #include "../core/fnv.h"
 #include "../instrumentation/removal_pin.h" // the per-list tally of what this file records (REMOVAL-PIN)
 #include "../instrumentation/gpu_timer.h" // GPU ms of what this file records (performance monitor)
+#include "../instrumentation/diag_gate.h"
 #include "../core/d3d12_buffer.h"
 #include "../core/d3d12_barrier.h"
 #include "prof_core.h" // PROF(PL_*), ProfGpuWork: IssueDraw/IssueDispatch and the upload path
 #include "dx12_pipeline_internal.h"
 #include "dx12_skcap.h"
 #include "dxbc_link.h"
+#include "port_api.h"
+#include "port_ini.h"
 
 // Frame analysis, for the COMPUTE half -- see the call at the end of IssueDispatch.
 #include "frame_analysis_driver.h"
@@ -231,9 +234,10 @@ void FillBlend(D3D12_BLEND_DESC& out, const D3D11_BLEND_DESC* in)
 
 void FillRaster(D3D12_RASTERIZER_DESC& out, const D3D11_RASTERIZER_DESC* in)
 {
-    // DX11's default rasteriser state, which is what a [CustomShader] with no `cull`/`fill` gets.
+    // A [CustomShader] with no rasteriser keys keeps whatever the game left bound on DX11; at the end of a frame
+    // that does not cull.
     out.FillMode = D3D12_FILL_MODE_SOLID;
-    out.CullMode = D3D12_CULL_MODE_BACK;
+    out.CullMode = D3D12_CULL_MODE_NONE;
     out.FrontCounterClockwise = FALSE;
     out.DepthClipEnable = TRUE;
     out.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
@@ -528,6 +532,13 @@ bool StateBarrier(ID3D12GraphicsCommandList* cl, WrapResource* r, D3D12_RESOURCE
     if (r->foreign) {
         const uint32_t obs = ObservedResourceState(r->dx12);
         if (obs != kResStateUnknown) r->state = (D3D12_RESOURCE_STATES)obs;
+#ifdef WWMI_DEBUG
+        if (GetDx12Bridge().own_list && GetDx12Bridge().cl == cl &&
+            DiagOnce("OWNLIST-GAME", (int)((uintptr_t)r->dx12 >> 4)))
+            logger::write("OWNLIST-GAME: a [Present] list uses the game's %s %p (to state 0x%x) -- nothing keeps it in "
+                          "video memory",
+                r->dim == D3D11_RESOURCE_DIMENSION_BUFFER ? "buffer" : "texture", (void*)r->dx12, (unsigned)to);
+#endif
     }
 
     if (r->state == to) return false;
@@ -579,6 +590,7 @@ void WriteNullDescriptor(char kind, D3D12_CPU_DESCRIPTOR_HANDLE dst, unsigned ch
         case D3D_SIT_UAV_CONSUME_STRUCTURED:
         case D3D_SIT_UAV_RWSTRUCTURED_WITH_COUNTER:
             d.Format = DXGI_FORMAT_UNKNOWN; // structured: stride, not format
+            d.Buffer.StructureByteStride = 4;
             break;
         default:
             d.Format = DXGI_FORMAT_R32_UINT; // RWTYPED, and the unrecorded case
@@ -595,6 +607,7 @@ void WriteNullDescriptor(char kind, D3D12_CPU_DESCRIPTOR_HANDLE dst, unsigned ch
         } else if (sit == D3D_SIT_STRUCTURED) {
             d.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             d.Format = DXGI_FORMAT_UNKNOWN;
+            d.Buffer.StructureByteStride = 4;
         } else if (dim == D3D_SRV_DIMENSION_BUFFER) {
             d.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             d.Format = DXGI_FORMAT_R32_UINT;
@@ -608,7 +621,7 @@ void WriteNullDescriptor(char kind, D3D12_CPU_DESCRIPTOR_HANDLE dst, unsigned ch
 }
 
 // shader_bytes: what the shader about to read it declares there. A game buffer's view covers that too, as far as the
-// game's resource goes, unless the ini bound a window of its own.
+// game's resource goes, unless the ini bound a window of its own or the buffer was published at its real size.
 bool CbvWindow(ID3D11Buffer* cb, const CbWindow& bound, UINT64 shader_bytes, D3D12_GPU_VIRTUAL_ADDRESS* out_va,
     UINT64* out_size, bool* out_windowed)
 {
@@ -627,7 +640,7 @@ bool CbvWindow(ID3D11Buffer* cb, const CbWindow& bound, UINT64 shader_bytes, D3D
         D3D11_BUFFER_DESC bd{};
         ((ID3D11Buffer*)cb)->GetDesc(&bd);
         UINT64 want = bd.ByteWidth ? bd.ByteWidth : remaining;
-        if (!bound.set && shader_bytes > want) want = shader_bytes;
+        if (!bound.set && !wr->exact_width && shader_bytes > want) want = shader_bytes;
         size = (want < remaining) ? want : remaining;
     }
     UINT64 skip = 0;
@@ -1044,6 +1057,7 @@ bool CopyBufferCs(
     Transition(cl, dst, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     const uint32_t consts[4] = { (uint32_t)src_off, (uint32_t)dst_off, (uint32_t)bytes, 0 };
     cl->SetComputeRootSignature(BufCopy().rs);
+    g_touched_compute_root = true;
     cl->SetPipelineState(BufCopy().pso);
     cl->SetComputeRoot32BitConstants(0, 4, consts, 0);
     cl->SetComputeRootShaderResourceView(1, src->dx12->GetGPUVirtualAddress());
@@ -1402,6 +1416,7 @@ bool ShaderVisibleCopy(D3D12_CPU_DESCRIPTOR_HANDLE src, D3D12_GPU_DESCRIPTOR_HAN
         ID3D12DescriptorHeap* heaps[2] = { ring.heap, H().samp_ring.heap };
         cl->SetDescriptorHeaps(2, heaps);
         t_heaps_changed = true;
+        g_touched_compute_tables = true;
     }
     if (out_gpu) *out_gpu = ring.Gpu(slot);
     if (out_cpu) *out_cpu = src;
@@ -1598,14 +1613,40 @@ bool InheritGameBinding(bool compute, const RootBind& b, bool game_view, D3D12_C
     if (b.reg >= (b.kind == 't' ? (UINT)kMaxSRV : (UINT)kMaxCB)) return false;
     const PipeState& st = State();
     const int si = StageIndex(b.stage);
-    const int32_t since = b.kind == 't' ? (int32_t)(st.srv_gen[si][b.reg] - br->game.srv_gen)
-                                        : (int32_t)(st.cb_gen[si][b.reg] - br->game.cb_gen);
-    if (since > 0 && !game_view) return false;
+    const bool by_list = b.kind == 't' ? SetSince(st.srv_gen[si][b.reg], br->game.srv_gen)
+                                       : SetSince(st.cb_gen[si][b.reg], br->game.cb_gen);
+    if (by_list && !game_view) return false;
     const unsigned cb_bytes = b.kind == 'b' ? (unsigned)ShaderCbBytes(st, si, b.reg) : 0;
     return br->game.descriptor(br->game.user, b.stage, b.kind, b.reg, cb_bytes, dst);
 }
 
-bool BindDescriptors(ID3D12GraphicsCommandList* cl, const RootSigEntry& rse, bool compute)
+// The first draw of each list pixel shader on the game's vertex shader reports where every register came from.
+static bool FirstGameVertexDraw(const PipeState& st, bool compute)
+{
+#ifdef WWMI_DEBUG
+    if (compute || AsShaderCode(st.shader[0]) || !AsShaderCode(st.shader[4])) return false;
+    static std::mutex m;
+    static std::unordered_map<const void*, bool> seen;
+    std::lock_guard<std::mutex> l(m);
+    return seen.emplace(st.shader[4], true).second;
+#else
+    (void)st;
+    (void)compute;
+    return false;
+#endif
+}
+
+static void NoteBindSource(std::string* report, const RootBind& b, const char* source)
+{
+    if (!report) return;
+    char one[48];
+    _snprintf_s(one, sizeof(one), _TRUNCATE, " %c-%c%u=%s", b.stage, b.kind, b.reg, source);
+    *report += one;
+}
+
+// `over`: the scope's game bindings, for a draw on the game's vertex shader: a register no list of this draw set is the
+// game's, whatever an earlier mod's section left in it.
+bool BindDescriptors(ID3D12GraphicsCommandList* cl, const RootSigEntry& rse, bool compute, const GameBindings* over)
 {
     PipeState& st = State();
     if (g_bd_trace) {
@@ -1639,7 +1680,10 @@ bool BindDescriptors(ID3D12GraphicsCommandList* cl, const RootSigEntry& rse, boo
     ID3D12DescriptorHeap* heaps[2] = { H().ring.heap, H().samp_ring.heap };
     cl->SetDescriptorHeaps(2, heaps);
     t_heaps_changed = true;
+    g_touched_compute_tables = true;
 
+    std::string game_vs_report;
+    std::string* const report = FirstGameVertexDraw(st, compute) ? &game_vs_report : nullptr;
     for (const RootBind& b : rse.binds) {
         const int si = StageIndex(b.stage);
         Heap& ring = (b.kind == 's') ? H().samp_ring : H().ring;
@@ -1654,11 +1698,16 @@ bool BindDescriptors(ID3D12GraphicsCommandList* cl, const RootSigEntry& rse, boo
 
         if (b.kind == 'b') {
             ID3D11Buffer* cb = (si >= 0 && b.reg < kMaxCB) ? st.cb[si][b.reg] : nullptr;
+            if (cb && over && !SetSince(st.cb_gen[si][b.reg], over->cb_gen)) cb = nullptr;
             if (cb) {
                 WrapResource* wr = AsWrapResource(cb);
                 Transition(cl, wr, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
                 WriteCbvDescriptor(cb, st.cb_window[si][b.reg], ShaderCbBytes(st, si, b.reg), dst);
-            } else if (!InheritGameBinding(compute, b, false, dst)) {
+                NoteBindSource(report, b, "list");
+            } else if (InheritGameBinding(compute, b, false, dst)) {
+                NoteBindSource(report, b, "game");
+            } else {
+                NoteBindSource(report, b, "NULL");
                 WriteNullDescriptor('b', dst, b.sit, b.dim);
             }
         } else if (b.kind == 'u') {
@@ -1667,7 +1716,9 @@ bool BindDescriptors(ID3D12GraphicsCommandList* cl, const RootSigEntry& rse, boo
             if (wv && wv->wres && HasDescriptor(wv, 'u', b.reg)) {
                 Transition(cl, wv->wres, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 H().dev->CopyDescriptorsSimple(1, dst, wv->cpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                NoteBindSource(report, b, "list");
             } else {
+                NoteBindSource(report, b, "NULL");
                 WriteNullDescriptor('u', dst, b.sit, b.dim);
             }
         } else if (b.kind == 's') {
@@ -1685,7 +1736,9 @@ bool BindDescriptors(ID3D12GraphicsCommandList* cl, const RootSigEntry& rse, boo
                 for (int i = 0; i < 4; ++i) d.BorderColor[i] = sd->sampler.BorderColor[i];
                 d.MinLOD = sd->sampler.MinLOD;
                 d.MaxLOD = sd->sampler.MaxLOD;
+                NoteBindSource(report, b, "list");
             } else {
+                NoteBindSource(report, b, "default");
                 // The DX11 default sampler, which is what an unbound slot reads as.
                 d.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
                 d.AddressU = d.AddressV = d.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -1695,6 +1748,7 @@ bool BindDescriptors(ID3D12GraphicsCommandList* cl, const RootSigEntry& rse, boo
             H().dev->CreateSampler(&d, dst);
         } else { // 't'
             ID3D11ShaderResourceView* v = (si >= 0 && b.reg < kMaxSRV) ? st.srv[si][b.reg] : nullptr;
+            if (v && over && !SetSince(st.srv_gen[si][b.reg], over->srv_gen)) v = nullptr;
             WrapView* wv = AsWrapView(v);
             const bool game_view = wv && wv->wres && wv->wres->foreign && !wv->cpu.ptr;
             const bool inherited = (!v || game_view) && InheritGameBinding(compute, b, game_view, dst);
@@ -1705,8 +1759,12 @@ bool BindDescriptors(ID3D12GraphicsCommandList* cl, const RootSigEntry& rse, boo
                 if (wv->wres->dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D)
                     if (auto fn = g_texture_use_observer.load(std::memory_order_relaxed)) fn(wv->wres->dx12);
                 H().dev->CopyDescriptorsSimple(1, dst, wv->cpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                NoteBindSource(report, b, "list");
             } else if (!inherited) {
+                NoteBindSource(report, b, "NULL");
                 WriteNullDescriptor('t', dst, b.sit, b.dim);
+            } else {
+                NoteBindSource(report, b, "game");
             }
         }
 
@@ -1716,6 +1774,9 @@ bool BindDescriptors(ID3D12GraphicsCommandList* cl, const RootSigEntry& rse, boo
         else
             cl->SetGraphicsRootDescriptorTable(b.param, gpu);
     }
+    if (report)
+        logger::write("GAMEVS-DRAW ps=%p on the game's vertex shader, first draw's registers:%s", (void*)st.shader[4],
+            report->c_str());
     if (g_bd_trace) logger::write("BINDDESC done -- all descriptors written, returning to IssueDispatch");
     return true;
 }
@@ -1949,6 +2010,8 @@ static ID3D12PipelineState* GameStatePso(const Dx12Bridge& b, ID3D12RootSignatur
         mp.layout = il->elems.data();
         mp.layout_count = (unsigned)il->elems.size();
     }
+    if (ShaderCode* ps = AsShaderCode(st.shader[4]); ps && !AsShaderCode(st.shader[0]) && !ps->source.empty())
+        mp.ps_source = ps->source.c_str();
     mp.root_signature = rs;
     mp.own_targets = own_targets;
     if (own_targets) {
@@ -1961,6 +2024,32 @@ static ID3D12PipelineState* GameStatePso(const Dx12Bridge& b, ID3D12RootSignatur
     }
     mp.key = key | 1ull;
     return b.game.pipeline(b.game.user, mp);
+}
+
+// A pixel shader with no vertex shader of the list's own, drawn on the game's: DX11 keeps the context's vertex shader
+// around a [CustomShader] that sets only `ps`. True when it came from a [CustomShader] file, which GameStatePso hands
+// over to be built again for the game's vertex shader.
+static bool GameVertexPixel(PipeState& st)
+{
+    if (!PortApi::ShaderRegexEnabled()) return false;
+    ShaderCode* ps = AsShaderCode(st.shader[4]);
+    if (!ps || ps->code.empty()) return false;
+    if (!ps->source_looked_up) {
+        ps->source_looked_up = true;
+        if (!PortCustomPixelShaderFile(st.shader[4], &ps->source)) ps->source.clear();
+        logger::write("PORT: ps (%zu B) drawn on the game's vertex shader: %ls", ps->code.size(),
+            ps->source.empty() ? L"no [CustomShader] compiled it from a file -- it is not drawn" : ps->source.c_str());
+    }
+    return !ps->source.empty();
+}
+
+// The game vertex shader's registers in the list's root signature, after the list's own.
+static bool GameVertexBinds(const Dx12Bridge& b, std::vector<RootBind>& want)
+{
+    std::vector<GameRegister> regs;
+    if (!b.game.vertex_registers || !b.game.vertex_registers(b.game.user, regs)) return false;
+    for (const GameRegister& r : regs) want.push_back(RootBind{ (UINT)want.size(), 'v', r.kind, r.reg, 0, r.sit, r.dim });
+    return want.size() <= D3D12_MAX_ROOT_COST;
 }
 
 ID3D12PipelineState* GetComputePso(ID3D12RootSignature* rs)
@@ -2012,6 +2101,11 @@ bool PresentDrawProbeArmed()
 {
     return g_present_draw_probe.load(std::memory_order_relaxed) > 0;
 }
+static std::atomic<GameVsDrawMode> g_game_vs_draw_mode{ GameVsDrawMode::Ours };
+void SetGameVsDrawMode(GameVsDrawMode mode)
+{
+    g_game_vs_draw_mode.store(mode, std::memory_order_relaxed);
+}
 void PresentDrawProbeFrameDone()
 {
     int v = g_present_draw_probe.load();
@@ -2060,15 +2154,15 @@ bool UploadPendingFor(ID3D11Resource* res)
 }
 
 static void TracePresentDraw(const Dx12Bridge& b, const RootSigEntry& rse, bool indexed, UINT count, UINT start,
-    UINT instances, UINT num_rt, DXGI_FORMAT rt0_fmt, ID3D12Resource* rt0, unsigned rt0_tracked, UINT rtv_declared,
+    INT base_vertex, UINT instances, UINT start_instance, UINT num_rt, DXGI_FORMAT rt0_fmt, ID3D12Resource* rt0, unsigned rt0_tracked, UINT rtv_declared,
     DXGI_FORMAT ds_fmt, int vp_mode, const D3D12_VIEWPORT& vp, const D3D12_RECT& sc)
 {
     PipeState& st = State();
     logger::write("PRESENTDRAW draw tid=%lu cl=%p own_list=%d bb=%p | vs=%p hs=%p ds=%p gs=%p ps=%p "
-                  "topo=%u %s count=%u start=%u inst=%u",
+                  "topo=%u %s count=%u start=%u base=%d inst=%u first_inst=%u",
         GetCurrentThreadId(), (void*)b.cl, (int)b.own_list, (void*)b.back_buffer, (void*)st.shader[0],
         (void*)st.shader[1], (void*)st.shader[2], (void*)st.shader[3], (void*)st.shader[4], (unsigned)st.topology,
-        indexed ? "indexed" : "plain", count, start, instances);
+        indexed ? "indexed" : "plain", count, start, base_vertex, instances, start_instance);
     logger::write("PRESENTDRAW   rt=%u (declared %u) rt0=%p is_bb=%d fmt=%d tracked=0x%x observed=0x%x "
                   "ds_fmt=%d | vp %s %.1f,%.1f %.1fx%.1f depth %.2f..%.2f | scissor %ld,%ld..%ld,%ld",
         num_rt, rtv_declared, (void*)rt0, (int)(rt0 && rt0 == b.back_buffer), (int)rt0_fmt, rt0_tracked,
@@ -2147,15 +2241,15 @@ static void TracePresentDraw(const Dx12Bridge& b, const RootSigEntry& rse, bool 
 }
 
 // A vertex or index buffer the list bound that has no DX12 object yet: the draw would read zeros where its mesh is.
-static bool GeometryUnmet(bool indexed)
+static bool GeometryUnmet(bool indexed, uint32_t ia_gen)
 {
     PipeState& st = State();
     for (UINT i = 0; i < st.num_vb && i < kMaxVB; ++i) {
         const WrapResource* wr = AsWrapResource(st.vb[i]);
-        if (wr && !wr->dx12) return true;
+        if (wr && !wr->dx12 && SetSince(st.vb_gen[i], ia_gen)) return true;
     }
     const WrapResource* wr = indexed ? AsWrapResource(st.ib) : nullptr;
-    return wr && !wr->dx12;
+    return wr && !wr->dx12 && SetSince(st.ib_gen, ia_gen);
 }
 
 bool IssueDraw(bool indexed, UINT count, UINT start, INT base_vertex, UINT instances, UINT start_instance)
@@ -2187,7 +2281,9 @@ bool IssueDraw(bool indexed, UINT count, UINT start, INT base_vertex, UINT insta
         }
     }
 
-    if (!AsShaderCode(st.shader[0])) {
+    const bool in_game_state = !b.own_list && b.game.pipeline;
+    const bool game_vs = in_game_state && !RasterizedStage(st) && GameVertexPixel(st);
+    if (!AsShaderCode(st.shader[0]) && !game_vs) {
         StateDesc* bl = AsStateDesc(st.blend);
         StateDesc* de = AsStateDesc(st.depth);
         StateDesc* ra = AsStateDesc(st.raster);
@@ -2198,7 +2294,27 @@ bool IssueDraw(bool indexed, UINT count, UINT start, INT base_vertex, UINT insta
                     "varying the GAME's PSO from here is not implemented (docs\\PORT-TRANSITIONS-REMAINING.md)");
         return IssueBail(true, "state-only-not-implemented", vs_dbg, count, start, instances);
     }
-    const bool in_game_state = !b.own_list && b.game.pipeline;
+#ifdef WWMI_DEBUG
+    if (const GameVsDrawMode mode = g_game_vs_draw_mode.load(std::memory_order_relaxed);
+        game_vs && mode != GameVsDrawMode::Ours) {
+        if (mode == GameVsDrawMode::GameRootSig) {
+            const DXGI_FORMAT no_rt[8] = {};
+            ID3D12PipelineState* pso = GameStatePso(b, nullptr, no_rt, 0, false, DXGI_FORMAT_UNKNOWN);
+            if (!pso) return IssueBail(true, "GameStatePso on the game's root signature", vs_dbg, count, start, instances);
+            b.cl->SetPipelineState(pso);
+        }
+        if (PresentDrawProbeArmed() && logger::enabled(1))
+            logger::write("PRESENTDRAW ps=%p drawn on the game's own %s and bindings: %s count=%u start=%u "
+                          "base=%d inst=%u first_inst=%u",
+                (void*)st.shader[4], mode == GameVsDrawMode::GameRootSig ? "root signature, our pipeline," : "pipeline",
+                indexed ? "indexed" : "plain", count, start, base_vertex, instances ? instances : 1, start_instance);
+        if (indexed)
+            b.cl->DrawIndexedInstanced(count, instances ? instances : 1, start, base_vertex, start_instance);
+        else
+            b.cl->DrawInstanced(count, instances ? instances : 1, start, start_instance);
+        return true;
+    }
+#endif
 
     DXGI_FORMAT rt_fmt[8] = {};
     D3D12_CPU_DESCRIPTOR_HANDLE rtv_h[8] = {};
@@ -2245,22 +2361,27 @@ bool IssueDraw(bool indexed, UINT count, UINT start, INT base_vertex, UINT insta
     std::vector<RootBind> want;
     UINT n_res = 0;
     UINT n_samp = 0;
-    if (!CollectBinds(false, want, n_res, n_samp))
-        return IssueBail(true, "CollectBinds", vs_dbg, count, start, instances);
+    const auto bail = [&](const char* gate) {
+        if (game_vs) BridgeNoteUndrawn();
+        return IssueBail(true, gate, vs_dbg, count, start, instances);
+    };
+    if (!CollectBinds(false, want, n_res, n_samp)) return bail("CollectBinds");
+    if (game_vs && !GameVertexBinds(b, want)) return bail("game-vs-registers");
     RootSigEntry* rse = GetRootSig(want, false);
-    if (!rse) return IssueBail(true, "GetRootSig", vs_dbg, count, start, instances);
-    if (in_game_state && GeometryUnmet(indexed))
-        return IssueBail(true, "geometry-without-dx12-object", vs_dbg, count, start, instances);
+    if (!rse) return bail("GetRootSig");
+    if (in_game_state && GeometryUnmet(indexed, b.game.ia_gen)) return bail("geometry-without-dx12-object");
     ID3D12PipelineState* pso = in_game_state
         ? GameStatePso(b, rse->rs, rt_fmt, bound_rt, bound_rt || dsv, dsv ? ds_fmt : DXGI_FORMAT_UNKNOWN)
         : GetGraphicsPso(rse->rs, rt_fmt, num_rt, ds_fmt);
-    if (!pso)
-        return IssueBail(true, in_game_state ? "GameStatePso" : "GetGraphicsPso", vs_dbg, count, start, instances);
+    if (!pso) return bail(in_game_state ? "GameStatePso" : "GetGraphicsPso");
 
     b.cl->SetPipelineState(pso);
     b.cl->SetGraphicsRootSignature(rse->rs);
     g_touched_root_sig = true;
-    if (!BindDescriptors(b.cl, *rse, false)) return IssueBail(true, "BindDescriptors", vs_dbg, count, start, instances);
+    if (!BindDescriptors(b.cl, *rse, false, game_vs ? &b.game : nullptr)) {
+        if (b.restore_game_state) b.restore_game_state(b.restore_user);
+        return bail("BindDescriptors");
+    }
 
     if (bound_rt || dsv) {
         b.cl->OMSetRenderTargets(bound_rt, bound_rt ? rtv_h : nullptr, FALSE, dsv ? &dsv->cpu : nullptr);
@@ -2306,10 +2427,15 @@ bool IssueDraw(bool indexed, UINT count, UINT start, INT base_vertex, UINT insta
         g_touched_stencil = true;
     }
 
+    unsigned vb_kept = 0;
     if (st.num_vb) {
         D3D12_VERTEX_BUFFER_VIEW vbv[kMaxVB] = {};
         const UINT n = (std::min)(st.num_vb, (UINT)kMaxVB);
         for (UINT i = 0; i < n; ++i) {
+            if (in_game_state && !SetSince(st.vb_gen[i], b.game.ia_gen)) {
+                vb_kept |= 1u << i;
+                continue;
+            }
             WrapResource* wr = AsWrapResource(st.vb[i]);
             if (!wr || !wr->dx12) continue; // a null view: the slot reads zeros, as an unbound DX11 slot does
             Transition(b.cl, wr, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
@@ -2317,10 +2443,19 @@ bool IssueDraw(bool indexed, UINT count, UINT start, INT base_vertex, UINT insta
             vbv[i].SizeInBytes = (UINT)(wr->dx12->GetDesc().Width - st.vb_offset[i]);
             vbv[i].StrideInBytes = st.vb_stride[i];
         }
-        b.cl->IASetVertexBuffers(0, n, vbv);
-        g_touched_ia = true;
+        if (!vb_kept) {
+            b.cl->IASetVertexBuffers(0, n, vbv);
+            g_touched_ia = true;
+        } else {
+            for (UINT i = 0; i < n; ++i) {
+                if (vb_kept & (1u << i)) continue;
+                b.cl->IASetVertexBuffers(i, 1, &vbv[i]);
+                g_touched_ia = true;
+            }
+        }
     }
-    if (indexed) {
+    const bool ib_kept = indexed && in_game_state && st.ib && !SetSince(st.ib_gen, b.game.ia_gen);
+    if (indexed && !ib_kept) {
         WrapResource* wr = AsWrapResource(st.ib);
         if (wr && wr->dx12) {
             Transition(b.cl, wr, D3D12_RESOURCE_STATE_INDEX_BUFFER);
@@ -2333,9 +2468,15 @@ bool IssueDraw(bool indexed, UINT count, UINT start, INT base_vertex, UINT insta
         }
     }
 
+#ifdef WWMI_DEBUG
+    if ((vb_kept || ib_kept) && PresentDrawProbeArmed() && logger::enabled(1))
+        logger::write("PRESENTDRAW   ia: the game's own binding kept for vb mask 0x%x%s, set before this draw's "
+                      "scope opened",
+            vb_kept, ib_kept ? " and the index buffer" : "");
+#endif
     if (PresentDrawProbeArmed() && logger::enabled(1))
-        TracePresentDraw(b, *rse, indexed, count, start, instances ? instances : 1, num_rt, rt_fmt[0], probe_rt0,
-            probe_rt0_state, st.num_rtv, ds_fmt, probe_vp_mode, probe_vp, probe_sc);
+        TracePresentDraw(b, *rse, indexed, count, start, base_vertex, instances ? instances : 1, start_instance,
+            num_rt, rt_fmt[0], probe_rt0, probe_rt0_state, st.num_rtv, ds_fmt, probe_vp_mode, probe_vp, probe_sc);
 
     g_owed_uav.Flush(b.cl);
     const int gt = g_gpu_timer.Begin(b.cl, b.own_list ? GT_PresentDraw : GT_IssueDraw);
@@ -2400,8 +2541,9 @@ bool IssueDispatch(UINT x, UINT y, UINT z)
     b.cl->SetPipelineState(pso);
     if (g_bd_trace) logger::write("DISPATCH-STEP 2/3 SetComputeRootSignature rs=%p", (void*)rse->rs);
     b.cl->SetComputeRootSignature(rse->rs);
+    g_touched_compute_root = true;
     if (g_bd_trace) logger::write("DISPATCH-STEP 3/3 BindDescriptors");
-    const bool bd_ok = BindDescriptors(b.cl, *rse, true);
+    const bool bd_ok = BindDescriptors(b.cl, *rse, true, nullptr);
     g_bd_trace = false;
     if (!bd_ok) return DispatchBail("BindDescriptors", cs_dbg, x, y, z);
     if (g_command_observer.Active()) TraceDispatch(*rse, x, y, z);

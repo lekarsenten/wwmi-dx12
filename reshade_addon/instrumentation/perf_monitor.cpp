@@ -481,7 +481,7 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
     std::fprintf(f, "  A4 Decensor: %s\n", OnOff(g_settings.decensor));
     std::fprintf(f, "  A5 Hide UID: %s\n", OnOff(g_settings.hide_uid));
     std::fprintf(f, "  A6 Hide character outlines: %s\n", OnOff(g_settings.hide_char_outlines));
-    std::fprintf(f, "  A12 Mod textures in the background: %s\n", OnOff(g_settings.tex_deferred));
+    std::fprintf(f, "  A12 Mod textures in the background: %s\n", OnOff(g_settings.background_loading));
     std::fprintf(f, "  A13 Look-alike texture matches: %s\n", OnOff(g_settings.texlod_resemblance));
     std::fprintf(f, "  A14 Texture match cache: %s\n", OnOff(g_settings.texlod_cache));
     std::fprintf(f, "  A26 Wrong texture matches taken back: %s\n", OnOff(g_settings.seed_retractions));
@@ -490,7 +490,9 @@ void PerfMonitor::WriteReport(FILE* f, double seconds) const
     if (g_settings.tex_mod_budget == kTexBudgetBalanced)
         std::fprintf(f, "  A25 Vanilla share of video memory: %d%% of the budget\n", g_settings.tex_game_share);
     std::fprintf(f, "  A20 Mod textures follow the game's distance sizes: %s\n", OnOff(g_settings.tex_distance));
+#ifdef WWMI_DEBUG
     std::fprintf(f, "  A22 Shape keys, this game's batch sizes: %s\n", OnOff(g_sk_toggles.game_batches));
+#endif
     std::fprintf(f, "  A23 Texture filters: %s\n", OnOff(g_tex_toggles.dhash_filters));
     std::fprintf(f, "  A24 Background work at low priority: %s\n", OnOff(g_settings.workers_low_priority));
     {

@@ -71,6 +71,9 @@ struct RfxDxilResult {
 
 bool RfxDxilInit(const wchar_t* dll_dir, std::string& why);
 
+// dxcompiler's disassembly of a DXIL container. Needs RfxDxilInit; safe on any thread.
+bool RfxDxilDisassemble(const void* code, size_t size, std::string& text, std::string& why);
+
 bool RfxDxilPatch(const void* ps, size_t ps_size, const RfxDxilSpec& spec, RfxDxilResult& out);
 
 // A character outline vertex shader with its material offset left out of SV_Position and VELOCITY_PREV_POS, so the
@@ -82,3 +85,8 @@ bool RfxDxilZeroOffset(const void* vs, size_t vs_size, RfxDxilResult& out);
 // disassembler writes it, e.g. "0.000000e+00"). False when the shader could not be disassembled.
 bool RfxDxilLiteralStores(
     const void* ps, size_t ps_size, std::set<std::pair<uint32_t, std::string>>& out, std::string& why);
+
+// HLSL `source` read from `path` (which #include resolves against) compiled to a signed ps_6_0 container: entry
+// `main`, 3DMigoto's PIXEL_SHADER define, and HLSL 2018 rules, the language an fxc-era [CustomShader] is written in.
+// On failure `why` carries the compiler's messages.
+bool RfxDxilCompilePixel(const std::string& source, const std::wstring& path, std::vector<uint8_t>& code, std::string& why);

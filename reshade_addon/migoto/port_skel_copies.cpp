@@ -45,7 +45,7 @@ struct Skel {
 struct Swapped {
     std::wstring ns;
     unsigned copy = 0;
-    std::vector<char> res;
+    std::vector<unsigned> from; // by skeleton resource: the copy it was exchanged with, 0 = not exchanged
 };
 
 std::unordered_map<std::wstring, Skel> g_skels;
@@ -165,23 +165,27 @@ Copy& CopyOf(Skel& s, unsigned copy)
 
 } // namespace
 
-SkelCopyScope::SkelCopyScope(const wchar_t* ns, unsigned copy)
+SkelCopyScope::SkelCopyScope(const wchar_t* ns, unsigned copy, unsigned reads)
 {
     if (!ns || !*ns) return;
     std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
     if (!g_loaded) return;
     ForgetOnReload();
     Skel& s = SkelOf(ns);
-    if (!copy || s.res.empty() || s.update_fq.empty()) return;
-    Copy& c = CopyOf(s, copy);
-    Swapped* w = new Swapped{ Lower(ns), copy, std::vector<char>(s.res.size(), 0) };
+    if ((!copy && !reads) || s.res.empty() || s.update_fq.empty()) return;
+    if (copy) CopyOf(s, copy);
+    if (reads) CopyOf(s, reads);
+    Swapped* w = new Swapped{ Lower(ns), copy, std::vector<unsigned>(s.res.size(), 0) };
     for (size_t i = 0; i < s.res.size(); ++i) {
-        if (!s.draw_written[i] && !c.res[i].resource) continue;
-        Exchange(*s.res[i], c.res[i]);
-        w->res[i] = 1;
+        const unsigned from = s.draw_written[i] ? copy : reads;
+        if (!from || (!s.draw_written[i] && !s.copies[from].res[i].resource)) continue;
+        Exchange(*s.res[i], s.copies[from].res[i]);
+        w->from[i] = from;
     }
-    ExchangeVars(s, c);
-    c.drawn = true;
+    if (copy) {
+        ExchangeVars(s, s.copies[copy]);
+        s.copies[copy].drawn = true;
+    }
     swapped_ = w;
 }
 
@@ -193,10 +197,9 @@ SkelCopyScope::~SkelCopyScope()
     auto it = g_skels.find(w->ns);
     if (it != g_skels.end() && g_skels_gen == g_generation) {
         Skel& s = it->second;
-        Copy& c = s.copies[w->copy];
         for (size_t i = 0; i < s.res.size(); ++i)
-            if (w->res[i]) Exchange(*s.res[i], c.res[i]);
-        ExchangeVars(s, c);
+            if (w->from[i]) Exchange(*s.res[i], s.copies[w->from[i]].res[i]);
+        if (w->copy) ExchangeVars(s, s.copies[w->copy]);
     }
     delete w;
 }

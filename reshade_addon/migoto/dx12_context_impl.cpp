@@ -55,6 +55,7 @@ namespace {
 // Their command lists run under the engine lock (PortApi::EngineLock), so plain counters are enough here.
 static uint32_t g_srv_write_gen = 0;
 static uint32_t g_cb_write_gen = 0;
+static uint32_t g_ia_write_gen = 0;
 
 void SetSrvs(char stage, UINT start, UINT num, ID3D11ShaderResourceView* const* views)
 {
@@ -81,7 +82,7 @@ void InheritSrvsForRead(char stage, UINT start, UINT num)
     const int si = StageIndex(stage);
     t_publishing = true;
     for (UINT slot = start; slot < kMaxSRV && slot - start < num; ++slot)
-        if ((int32_t)(st.srv_gen[si][slot] - br->game.srv_gen) <= 0) br->game.publish_srv(br->game.user, stage, slot);
+        if (!SetSince(st.srv_gen[si][slot], br->game.srv_gen)) br->game.publish_srv(br->game.user, stage, slot);
     t_publishing = false;
 }
 
@@ -189,6 +190,11 @@ uint32_t SrvWriteGen()
 uint32_t CbWriteGen()
 {
     return g_cb_write_gen;
+}
+
+uint32_t IaWriteGen()
+{
+    return g_ia_write_gen;
 }
 
 bool ShimBufferForCompute(
@@ -532,6 +538,7 @@ void STDMETHODCALLTYPE Dx12Context::IASetVertexBuffers(
         NoteVbBind((const void*)&st, st.vb[slot] ? 1 : 0);
         st.vb_stride[slot] = pStrides ? pStrides[i] : 0;
         st.vb_offset[slot] = pOffsets ? pOffsets[i] : 0;
+        st.vb_gen[slot] = ++g_ia_write_gen;
         if (st.vb[slot] && slot + 1 > st.num_vb) st.num_vb = slot + 1;
 
         // ...and through to the real pipeline, exactly as theirs does.
@@ -584,6 +591,7 @@ void STDMETHODCALLTYPE Dx12Context::IASetIndexBuffer(ID3D11Buffer* pIB, DXGI_FOR
     BindSlot(st.ib, pIB);
     st.ib_format = Format;
     st.ib_offset = Offset;
+    st.ib_gen = ++g_ia_write_gen;
 
     const Dx12Bridge& b = GetDx12Bridge();
     D3D12_GPU_VIRTUAL_ADDRESS va = 0;

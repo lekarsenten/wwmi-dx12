@@ -5,6 +5,7 @@
 #include <d3d12.h>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace MigotoPort {
 
@@ -13,6 +14,9 @@ namespace MigotoPort {
 struct ModPipeline {
     const void* code[5] = {}; // vs hs ds gs ps (StageIndex order); null = the list set none
     size_t code_size[5] = {};
+    // With no vs: the HLSL file the list's pixel shader was compiled from. The game's vertex shader stays, and the
+    // pixel shader is built again from this file for it.
+    const wchar_t* ps_source = nullptr;
     ID3D12RootSignature* root_signature = nullptr;
     const D3D11_BLEND_DESC* blend = nullptr;
     const D3D11_RASTERIZER_DESC* raster = nullptr;
@@ -23,7 +27,17 @@ struct ModPipeline {
     unsigned num_rt = 0;
     DXGI_FORMAT rt_format[8] = {};
     DXGI_FORMAT ds_format = DXGI_FORMAT_UNKNOWN;
+    bool game_shaders = false; // the game's shaders stay; code[4], when set, replaces its pixel shader
     uint64_t key = 0; // of everything above
+};
+
+// A register the game's vertex shader reads, in space 0: kind b t s, and for t the D3D_SHADER_INPUT_TYPE and
+// D3D_SRV_DIMENSION a null descriptor needs.
+struct GameRegister {
+    char kind = 0;
+    unsigned reg = 0;
+    unsigned char sit = 0;
+    unsigned char dim = 0;
 };
 
 // The game's own bindings at the draw a scope runs for, for a vs/ps register their lists read and did not set since
@@ -37,9 +51,14 @@ struct GameBindings {
     // The game's pipeline at that draw with the list's shaders and root signature in its place and the rest of its
     // state kept, as DX11 keeps the context's state around a [CustomShader]'s shaders; null when it cannot be made.
     ID3D12PipelineState* (*pipeline)(void* user, const ModPipeline& mp) = nullptr;
+    // The registers of the game's vertex shader at that draw, for a list that draws with it; false when it reads one a
+    // list's root signature cannot take over (a UAV, another space, an unbounded range) or it is not known (yet).
+    bool (*vertex_registers)(void* user, std::vector<GameRegister>& out) = nullptr;
     void* user = nullptr;
-    uint32_t srv_gen = 0; // the slot write counters when the scope opened (SrvWriteGen, CbWriteGen)
+    uint32_t srv_gen = 0; // the slot write counters when the scope opened (SrvWriteGen, CbWriteGen, IaWriteGen)
     uint32_t cb_gen = 0;
+    uint32_t ia_gen = 0;
+    bool undrawn = false; // a draw of the list's pixel shader on the game's vertex shader was not recorded
 };
 
 // Set by the addon each frame: the DX12 objects a transition writes into.
@@ -73,6 +92,7 @@ void BridgePop(); // DrawListScope dtor
 void BridgeSetTargets(DXGI_FORMAT rt_format, DXGI_FORMAT ds_format); // this thread's innermost scope
 void BridgeSetBackBuffer(ID3D12Resource* bb); // ...the same
 void BridgeSetGameBindings(const GameBindings& game); // ...the same
+void BridgeNoteUndrawn(); // ...the same: GameBindings::undrawn
 const Dx12Bridge* BridgeScope(); // this thread's innermost scope; null when none is open
 unsigned BridgeDepth(); // open scopes, all threads
 void OweGameState(const Dx12Bridge& b); // after our compute work on the game's list
@@ -105,6 +125,9 @@ inline thread_local bool g_touched_stencil = false;
 inline thread_local bool g_touched_root_sig = false; // a draw of ours bound its own graphics root signature
 inline thread_local bool g_touched_rt = false;
 inline thread_local bool g_touched_ia = false;
+// What the draw hook puts back of the game's compute bindings when it returns (hooks/compute_restore.h).
+inline thread_local bool g_touched_compute_root = false; // a dispatch of ours bound its own compute root signature
+inline thread_local bool g_touched_compute_tables = false; // heaps of ours were set: the game's tables went with its own
 // [Present] run again for a present no game frame came before (port_api.cpp PresentRedraw): its draws only.
 inline thread_local bool g_present_redraw = false;
 } // namespace MigotoPort

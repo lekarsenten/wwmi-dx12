@@ -132,12 +132,18 @@ uint64_t& CommandListRegistry::CmpLayout(const void* cmd_list)
     return overflow_cmp;
 }
 
-CmdGfxRoot& CommandListRegistry::GfxRoot(const void* cmd_list)
+CmdRootArgs* CommandListRegistry::CmpRoot(const void* cmd_list)
+{
+    CmdBlock* const b = Block(cmd_list);
+    return b ? &b->cmp_root : nullptr;
+}
+
+CmdRootArgs& CommandListRegistry::GfxRoot(const void* cmd_list)
 {
     CmdBlock* b = Block(cmd_list);
     if (b) return b->gfx_root;
-    static CmdGfxRoot overflow_root;
-    overflow_root = CmdGfxRoot{};
+    static CmdRootArgs overflow_root;
+    overflow_root = CmdRootArgs{};
     return overflow_root;
 }
 
@@ -187,6 +193,7 @@ void CommandListRegistry::ForgetPipeline(uint64_t pso)
             b.gfx.gfx_set = 0;
         }
         if (b.gfx.cmp_pso == pso) b.gfx.cmp_pso = 0;
+        if (b.gfx.rt_pso == pso) b.gfx.rt_pso = 0;
     });
     std::unique_lock l = NullLock(); // a null list's state, for completeness
     for (auto& kv : null_gfx_) {
@@ -221,7 +228,11 @@ void on_reset_command_list(command_list* cmd_list)
         ++b->gen; // a new recording (CommandListRegistry::Gen): independent of the clear A/B below
         b->bypassed = g_addon.disabled.load(std::memory_order_relaxed);
         for (HeapBind& hb : b->heaps) hb.fresh = false;
-        b->gfx_root = CmdGfxRoot{};
+        b->gfx_root = CmdRootArgs{};
+        b->cmp_root = CmdRootArgs{};
+#ifdef WWMI_DEBUG
+        b->cmp_put_back = false;
+#endif
         b->mod_pins.Reset(g_mod_sets);
     }
     if (!g_hooks_toggles.cmd_reset_clears) return;
@@ -308,7 +319,7 @@ void on_execute_command_list(command_queue* queue, command_list* cl)
     if (queue) {
         auto* nl = reinterpret_cast<ID3D12CommandList*>(cl->get_native());
         auto* nq = reinterpret_cast<ID3D12CommandQueue*>(queue->get_native());
-        RemovalPin::OnExecute(g_addon.d3d12_device, native, nl ? (int)nl->GetType() : -1,
+        RemovalPin::OnExecute(g_addon.d3d12_device, nq, native, nl ? (int)nl->GetType() : -1,
             nq ? (int)nq->GetDesc().Type : -1, "ExecuteCommandLists");
     }
     if (queue && MorphDump::Armed()) {

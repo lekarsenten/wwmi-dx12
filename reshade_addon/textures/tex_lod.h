@@ -20,8 +20,8 @@ public:
     enum class PlaceLink : uint8_t {
         None = 0,
         Unchecked = 1, // from before the look was asked first
-        NoReference = 2, // its target had no reference to compare with
-        OtherCodec = 3, // its target's reference is in another codec
+        NoReference = 4, // its target had no reference to compare with
+        OtherCodec = 5, // its target's reference is in another codec
     };
     struct Link {
         uint32_t high = 0;

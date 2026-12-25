@@ -4,6 +4,7 @@
 #include "../hooks/cmd_bind_hooks.h"
 #include "../hooks/descriptor_shadow.h"
 #include "../hooks/pipeline_registry.h"
+#include "../hooks/resource_tracker.h"
 #include "../mods/layout_registry.h"
 #include "../migoto/dx12_bridge.h"
 #include "../migoto/dx12_pipeline.h"
@@ -19,6 +20,7 @@
 #include "draw_inject.h"
 #include "draw_parts.h"
 #include "draw_toggles.h"
+#include "game_vs_draw.h"
 #include "../hooks/command_list_registry.h"
 #include "../hooks/stamp_ledger.h"
 #include "../instrumentation/diag_gate.h"
@@ -33,24 +35,24 @@
 
 bool RestoreGameRoot(reshade::api::command_list* cmd_list, ID3D12GraphicsCommandList* cl)
 {
-    const CmdGfxRoot& g = g_command_lists.GfxRoot(cmd_list);
+    const CmdRootArgs& g = g_command_lists.GfxRoot(cmd_list);
     if (!g.layout) return false;
     cl->SetGraphicsRootSignature(reinterpret_cast<ID3D12RootSignature*>(g.layout));
     for (UINT p = 0; p < 64; ++p) {
         switch (g.kind[p]) {
-        case CmdGfxRoot::kTable:
+        case CmdRootArgs::kTable:
             cl->SetGraphicsRootDescriptorTable(p, D3D12_GPU_DESCRIPTOR_HANDLE{ g.value[p] });
             break;
-        case CmdGfxRoot::kCbv:
+        case CmdRootArgs::kCbv:
             if (g.value[p]) cl->SetGraphicsRootConstantBufferView(p, g.value[p]);
             break;
-        case CmdGfxRoot::kSrv:
+        case CmdRootArgs::kSrv:
             if (g.value[p]) cl->SetGraphicsRootShaderResourceView(p, g.value[p]);
             break;
-        case CmdGfxRoot::kUav:
+        case CmdRootArgs::kUav:
             if (g.value[p]) cl->SetGraphicsRootUnorderedAccessView(p, g.value[p]);
             break;
-        case CmdGfxRoot::kNone: break;
+        case CmdRootArgs::kNone: break;
         }
     }
     for (uint32_t i = 0; i < g.constant_count; ++i)
@@ -111,23 +113,23 @@ void RestoreOverrideDraw(void* user)
 
 namespace {
 
-RegBind GameRegister(const CmdGfxRoot& g, char stage, char kind, unsigned reg)
+RegBind GameRegister(const CmdRootArgs& g, char stage, char kind, unsigned reg)
 {
     RegBind rb;
     g_layouts.WithRegMap(g.layout, [&](const LayoutRegMap& m) {
-        if (kind == 't' && reg < std::size(m.t_ps))
+        if (kind == 't')
             rb = stage == 'p' ? m.t_ps[reg] : m.t_vs[reg];
-        else if (kind == 'b' && reg < std::size(m.b_ps))
+        else if (kind == 'b')
             rb = stage == 'p' ? m.b_ps[reg] : m.b_vs[reg];
     });
     return rb;
 }
 
-bool GameTableView(reshade::api::command_list* cmd_list, const CmdGfxRoot& g, const RegBind& rb, ResInfo& ri)
+bool GameTableView(reshade::api::command_list* cmd_list, const CmdRootArgs& g, const RegBind& rb, ResInfo& ri)
 {
-    if (rb.param >= 64 || !rb.is_table || g.kind[rb.param] != CmdGfxRoot::kTable) return false;
+    if (rb.param >= 64 || !rb.is_table || g.kind[rb.param] != CmdRootArgs::kTable) return false;
     const TableStart ts = TableStartOf(cmd_list->get_device(), reshade::api::descriptor_table{ g.value[rb.param] });
-    return ts && g_descriptors.Find({ ts.heap, ts.base + rb.offset }, ri) && ri.res;
+    return ts && g_descriptors.Find({ ts.heap, ts.base + rb.offset }, ri) && g_resources.ViewedLive(ri);
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE CopySource(const ResInfo& ri)
@@ -145,29 +147,94 @@ bool GameShaderReads(reshade::api::command_list* cmd_list, char stage, unsigned 
     return g_pipelines.SrvRegs(g_command_lists.Gfx(cmd_list).gfx_pso, stage).reads(reg);
 }
 
+#ifdef WWMI_DEBUG
+// B6 (PRESENTDRAW armed): what a game-VS draw of a [CustomShader] copied for each vertex-shader register.
+bool GameVsInheritTraced(char stage)
+{
+    return stage == 'v' && MigotoPort::PresentDrawProbeArmed() && logger::enabled(1);
+}
+void NoteGameVsInherit(char stage, char kind, unsigned reg, const RegBind& rb, const char* what)
+{
+    if (!GameVsInheritTraced(stage)) return;
+    logger::write("GAMEVS-INHERIT %c-%c%u param=%u %s offset=%u: %s", stage, kind, reg, (unsigned)rb.param,
+        rb.is_table ? "table" : "root", rb.offset, what);
+}
+void NoteGameVsTableView(reshade::api::command_list* cmd_list, char stage, char kind, unsigned reg, const RegBind& rb,
+    const ResInfo& ri, D3D12_CPU_DESCRIPTOR_HANDLE src)
+{
+    if (!GameVsInheritTraced(stage)) return;
+    const reshade::api::resource_view_desc vd = ri.view_handle
+        ? cmd_list->get_device()->get_resource_view_desc(reshade::api::resource_view{ ri.view_handle })
+        : reshade::api::resource_view_desc{};
+    const D3D12_RESOURCE_DESC rd = ri.res->GetDesc();
+    char what[256];
+    _snprintf_s(what, sizeof(what), _TRUNCATE,
+        "res=%p (dim %d, %llu B, fmt %d) view=%llx type=%d fmt=%d buffer offset=%llu size=%llu, written by %u in "
+        "frame %u (now %u), swapped=%p -> copy source %zx",
+        (void*)ri.res, (int)rd.Dimension, (unsigned long long)rd.Width, (int)rd.Format,
+        (unsigned long long)ri.view_handle, (int)vd.type, (int)vd.format, (unsigned long long)vd.buffer.offset,
+        (unsigned long long)vd.buffer.size, (unsigned)ri.wrote_src, ri.wrote_frame, g_frame_id, (void*)ri.swapped,
+        (size_t)src.ptr);
+    NoteGameVsInherit(stage, kind, reg, rb, what);
+}
+#else
+inline void NoteGameVsInherit(char, char, unsigned, const RegBind&, const char*) {}
+inline void NoteGameVsTableView(reshade::api::command_list*, char, char, unsigned, const RegBind&, const ResInfo&,
+    D3D12_CPU_DESCRIPTOR_HANDLE)
+{
+}
+#endif
+
 bool InheritGameDescriptor(
     void* user, char stage, char kind, unsigned reg, unsigned cb_bytes, D3D12_CPU_DESCRIPTOR_HANDLE dst)
 {
     auto* const cmd_list = static_cast<reshade::api::command_list*>(user);
-    if (kind == 't' && !GameShaderReads(cmd_list, stage, reg)) return false;
-    const CmdGfxRoot& g = g_command_lists.GfxRoot(cmd_list);
+    if (kind == 't' && !GameShaderReads(cmd_list, stage, reg)) {
+        NoteGameVsInherit(stage, kind, reg, RegBind{}, "the game's shader does not read it");
+        return false;
+    }
+    const CmdRootArgs& g = g_command_lists.GfxRoot(cmd_list);
     const RegBind rb = GameRegister(g, stage, kind, reg);
-    if (rb.param >= 64) return false;
+    if (rb.param >= 64) {
+        NoteGameVsInherit(stage, kind, reg, rb, "not in the game's root signature");
+        return false;
+    }
     if (rb.is_table) {
         ResInfo ri;
-        const D3D12_CPU_DESCRIPTOR_HANDLE src =
-            GameTableView(cmd_list, g, rb, ri) ? CopySource(ri) : D3D12_CPU_DESCRIPTOR_HANDLE{};
+        const bool viewed = GameTableView(cmd_list, g, rb, ri);
+        const D3D12_CPU_DESCRIPTOR_HANDLE src = viewed ? CopySource(ri) : D3D12_CPU_DESCRIPTOR_HANDLE{};
+        if (viewed)
+            NoteGameVsTableView(cmd_list, stage, kind, reg, rb, ri, src);
+        else
+            NoteGameVsInherit(stage, kind, reg, rb, "no view recorded at the table's slot");
         if (!src.ptr) return false;
         g_addon.d3d12_device->CopyDescriptorsSimple(1, dst, src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         return true;
     }
-    if (kind != 'b' || g.kind[rb.param] != CmdGfxRoot::kCbv) return false;
+    if (kind != 'b' || g.kind[rb.param] != CmdRootArgs::kCbv) {
+        NoteGameVsInherit(stage, kind, reg, rb, "a root parameter that is not a root CBV");
+        return false;
+    }
     const RootCbvBind& cb = g_command_lists.Cbv(cmd_list).binds[rb.param];
     const uint64_t va = g.value[rb.param];
-    if (!va || (va & 255) || cb.va != va) return false;
-    const uint64_t want = ((uint64_t)(cb_bytes ? cb_bytes : 256) + 255) & ~255ull;
+    if (!va || (va & 255) || cb.va != va) {
+        NoteGameVsInherit(stage, kind, reg, rb, "the root CBV address is unset, unaligned or not the recorded one");
+        return false;
+    }
+    if (!cb_bytes)
+        if (const CbSizes* declared = g_pipelines.Cbuffers(g_command_lists.Gfx(cmd_list).gfx_pso, stage))
+            cb_bytes = (*declared)[reg];
+    const uint64_t want = ((uint64_t)(cb_bytes ? cb_bytes : cb.size) + 255) & ~255ull;
     const uint64_t size =
         (std::min)({ want, (uint64_t)cb.size & ~255ull, (uint64_t)D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16 });
+#ifdef WWMI_DEBUG
+    if (GameVsInheritTraced(stage)) {
+        char what[160];
+        _snprintf_s(what, sizeof(what), _TRUNCATE, "root CBV va=%llx res=%p recorded size %u, declared %u B -> CBV of %llu B",
+            (unsigned long long)va, (void*)cb.res, cb.size, cb_bytes, (unsigned long long)size);
+        NoteGameVsInherit(stage, kind, reg, rb, what);
+    }
+#endif
     if (!size) return false;
     const D3D12_CONSTANT_BUFFER_VIEW_DESC d{ va, (UINT)size };
     g_addon.d3d12_device->CreateConstantBufferView(&d, dst);
@@ -178,7 +245,7 @@ void InheritGameTexture(void* user, char stage, unsigned slot)
 {
     auto* const cmd_list = static_cast<reshade::api::command_list*>(user);
     if (!GameShaderReads(cmd_list, stage, slot)) return;
-    const CmdGfxRoot& g = g_command_lists.GfxRoot(cmd_list);
+    const CmdRootArgs& g = g_command_lists.GfxRoot(cmd_list);
     ResInfo ri;
     if (!GameTableView(cmd_list, g, GameRegister(g, stage, 't', slot), ri) || ri.is_buffer) {
         PortApi::UnpushGameTexture(stage, slot);
@@ -203,14 +270,25 @@ void InheritGameTexture(void* user, char stage, unsigned slot)
 ID3D12PipelineState* GamePipelineWith(void* user, const MigotoPort::ModPipeline& mp)
 {
     auto* const cmd_list = static_cast<reshade::api::command_list*>(user);
-    return g_pso_variants.ModShaders(cmd_list->get_device(), g_command_lists.Gfx(cmd_list).gfx_pso, mp);
+    if (mp.root_signature)
+        return g_pso_variants.ModShaders(cmd_list->get_device(), g_command_lists.Gfx(cmd_list).gfx_pso, mp);
+    MigotoPort::ModPipeline on_game = mp;
+    on_game.root_signature = reinterpret_cast<ID3D12RootSignature*>(g_command_lists.GfxLayout(cmd_list));
+    return g_pso_variants.ModShaders(cmd_list->get_device(), g_command_lists.Gfx(cmd_list).gfx_pso, on_game);
+}
+
+bool GameVertexRegisters(void* user, std::vector<MigotoPort::GameRegister>& out)
+{
+    auto* const cmd_list = static_cast<reshade::api::command_list*>(user);
+    const uint64_t pso = g_command_lists.Gfx(cmd_list).gfx_pso;
+    return g_game_vs_draws.VertexRegisters(pso, out);
 }
 
 } // namespace
 
 void InheritGameBindings(PortApi::DrawListScope& scope, reshade::api::command_list* cmd_list)
 {
-    scope.Inherit(InheritGameDescriptor, InheritGameTexture, GamePipelineWith, cmd_list);
+    scope.Inherit(InheritGameDescriptor, InheritGameTexture, GamePipelineWith, GameVertexRegisters, cmd_list);
 }
 
 #ifdef WWMI_DEBUG
@@ -234,18 +312,18 @@ static void NoteCbNotPushed(
 uint16_t PushGameConstantBuffers(reshade::api::command_list* cmd_list, char stage, uint16_t skip, bool unveil)
 {
     const uint64_t pso = g_command_lists.Gfx(cmd_list).gfx_pso;
-    const CmdGfxRoot& g = g_command_lists.GfxRoot(cmd_list);
+    const CmdRootArgs& g = g_command_lists.GfxRoot(cmd_list);
     uint16_t pushed = 0;
-    std::array<uint32_t, 16> declared_by_reg;
-    if (!g_pipelines.CbufferBytes(pso, stage, declared_by_reg)) return pushed;
+    const CbSizes* const declared_by_reg = g_pipelines.Cbuffers(pso, stage);
+    if (!declared_by_reg) return pushed;
     uint64_t ps_hash = 0;
     if (unveil && stage == 'p') cmd_list->get_private_data(s_iid_ps_hash, &ps_hash);
     for (unsigned reg = 0; reg < MigotoPort::kMaxCB; ++reg) {
         if ((skip >> reg) & 1u) continue;
-        const uint32_t declared = declared_by_reg[reg];
+        const uint32_t declared = (*declared_by_reg)[reg];
         if (!declared) continue;
         const RegBind rb = GameRegister(g, stage, 'b', reg);
-        const RootCbvBind* cb = rb.param < 64 && !rb.is_table && g.kind[rb.param] == CmdGfxRoot::kCbv
+        const RootCbvBind* cb = rb.param < 64 && !rb.is_table && g.kind[rb.param] == CmdRootArgs::kCbv
             ? &g_command_lists.Cbv(cmd_list).binds[rb.param]
             : nullptr;
         if (!cb || !cb->res || !cb->va || (cb->va & 255) || cb->va != g.value[rb.param]) {
@@ -391,11 +469,11 @@ static void TraceCheck(uint32_t game_hash, reshade::api::command_list* cmd_list,
         (unsigned long long)ps, reg, (unsigned long long)key.heap, (unsigned)key.offset, what.c_str(), now.c_str());
 }
 
-static void TraceUnwritten(reshade::api::command_list* cmd_list, const CmdGfxRoot& g, unsigned reg)
+static void TraceUnwritten(reshade::api::command_list* cmd_list, const CmdRootArgs& g, unsigned reg)
 {
     if (!GameShaderReads(cmd_list, 'p', reg)) return;
     const RegBind rb = GameRegister(g, 'p', 't', reg);
-    if (rb.param >= 64 || !rb.is_table || g.kind[rb.param] != CmdGfxRoot::kTable) return;
+    if (rb.param >= 64 || !rb.is_table || g.kind[rb.param] != CmdRootArgs::kTable) return;
     const TableStart ts = TableStartOf(cmd_list->get_device(), reshade::api::descriptor_table{ g.value[rb.param] });
     if (!ts) return;
     const HeapKey key{ ts.heap, ts.base + rb.offset };
@@ -412,7 +490,7 @@ void StampOverrideSrvs(reshade::api::command_list* cmd_list, uint32_t srv_gen0)
     static std::unordered_map<HeapKey, ID3D12Resource*, HeapKeyHash> s_stamped;
     const MigotoPort::PipeState& st = MigotoPort::State();
     const int si = MigotoPort::StageIndex('p');
-    const CmdGfxRoot& g = g_command_lists.GfxRoot(cmd_list);
+    const CmdRootArgs& g = g_command_lists.GfxRoot(cmd_list);
     reshade::api::device* const dev = cmd_list->get_device();
     const uint32_t inc =
         g_addon.d3d12_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -421,7 +499,7 @@ void StampOverrideSrvs(reshade::api::command_list* cmd_list, uint32_t srv_gen0)
     unsigned n_noslot = 0;
     unsigned n_ours = 0;
     for (unsigned reg = 0; reg < (unsigned)MigotoPort::kMaxSRV; ++reg) {
-        if ((int32_t)(st.srv_gen[si][reg] - srv_gen0) <= 0) {
+        if (!MigotoPort::SetSince(st.srv_gen[si][reg], srv_gen0)) {
 #ifdef WWMI_DEBUG
             if (g_tex_trace.Armed()) TraceUnwritten(cmd_list, g, reg);
 #endif
@@ -433,7 +511,7 @@ void StampOverrideSrvs(reshade::api::command_list* cmd_list, uint32_t srv_gen0)
             continue;
         }
         const RegBind rb = GameRegister(g, 'p', 't', reg);
-        if (rb.param >= 64 || !rb.is_table || g.kind[rb.param] != CmdGfxRoot::kTable) {
+        if (rb.param >= 64 || !rb.is_table || g.kind[rb.param] != CmdRootArgs::kTable) {
             ++n_noslot;
             continue;
         }

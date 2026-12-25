@@ -10,6 +10,8 @@ namespace MigotoPort {
 uint32_t SrvWriteGen();
 // The same for constant buffers (PipeState::cb_gen).
 uint32_t CbWriteGen();
+// The same for vertex and index buffers (PipeState::vb_gen, ib_gen).
+uint32_t IaWriteGen();
 
 struct ShimBufView {
     ID3D12Resource* res = nullptr; // valid within this frame only; never stored

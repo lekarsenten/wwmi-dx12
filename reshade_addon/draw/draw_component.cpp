@@ -5,6 +5,7 @@
 #include "draw_hook.h"
 #include "../mods/character_recognition.h"
 #include "../instrumentation/gpu_timer.h"
+#include "../instrumentation/removal_pin.h"
 #include "../mods/component_table.h"
 #include "../mods/game_cb_reader.h"
 #include "../mods/port_section.h"
@@ -267,6 +268,17 @@ static void EnterSectionScopes(ComponentRun& run, SectionScopes& sc)
     sc.push_guard.emplace();
 }
 
+// Which of vs-cb3 (bit 0) and vs-cb4 (bit 1) the vertex shader declares at the bone palette's size; both when its
+// declarations were not read. Afterimages and ult overlays keep the palette in vs-cb3 and other constants in vs-cb4.
+static uint8_t BonePalettes(const DrawContext& ctx)
+{
+    const uint64_t pso = g_command_lists.Gfx(ctx.args.cmd_list).gfx_pso;
+    uint32_t b3 = 0;
+    uint32_t b4 = 0;
+    if (!g_pipelines.VsCbufferBytes(pso, 3, b3) || !g_pipelines.VsCbufferBytes(pso, 4, b4)) return 3;
+    return (b3 == kBoneCBBytes ? 1 : 0) | (b4 == kBoneCBBytes ? 2 : 0);
+}
+
 // The game's skeleton CBs (vs-cb4 / vs-cb3), the per-object CB (vs-cb2) and vb0 pushed to their engine, as the
 // section's `ref` lines read them on DX11.
 static void PushGameBindings(ComponentRun& run)
@@ -293,6 +305,10 @@ static void PushGameBindings(ComponentRun& run)
         if (!g_pipelines.VsCbufferBytes(draw_pso, reg, decl)) return kDx11SkeletonCbByteWidth;
         return decl == kBoneCBBytes ? kDx11SkeletonCbByteWidth : decl;
     };
+    auto cb_exact = [&](unsigned reg) {
+        uint32_t decl = 0;
+        return g_pipelines.VsCbufferBytes(draw_pso, reg, decl) && decl && decl != kBoneCBBytes;
+    };
     const RtPalResult pal = g_rt_draw.PalPublish(draw_pso, dm, wc, dc.b4_cb.va);
     if (pal.published) {
         t_b4_root = -1;
@@ -300,7 +316,8 @@ static void PushGameBindings(ComponentRun& run)
     }
     constexpr unsigned kNotSkeletonWidth = 256;
     if (!pal.published)
-        PortApi::PushGameConstantBuffer('v', 4, dc.b4_cb.res, dc.b4_cb.va, pal.tried ? kNotSkeletonWidth : cb_width(4));
+        PortApi::PushGameConstantBuffer('v', 4, dc.b4_cb.res, dc.b4_cb.va, pal.tried ? kNotSkeletonWidth : cb_width(4), 0,
+            !pal.tried && cb_exact(4));
     unsigned w3 = cb_width(3);
     if (pal.tried && w3 == kDx11SkeletonCbByteWidth) {
         uint32_t decl = 0;
@@ -312,7 +329,7 @@ static void PushGameBindings(ComponentRun& run)
                 kNotSkeletonWidth);
         w3 = kNotSkeletonWidth;
     }
-    PortApi::PushGameConstantBuffer('v', 3, dc.b3_cb.res, dc.b3_cb.va, w3);
+    PortApi::PushGameConstantBuffer('v', 3, dc.b3_cb.res, dc.b3_cb.va, w3, 0, w3 != kNotSkeletonWidth && cb_exact(3));
     {
         const RootCbvBind obj = ObjectCbOf(cmd_list);
         if (obj.res && obj.va) PortApi::PushGameConstantBuffer('v', 2, obj.res, obj.va, kDx11ObjectCbByteWidth);
@@ -442,6 +459,7 @@ static void BindRelocatedBuffers(ComponentRun& run, ID3D12Resource* sk_inst)
         const bool xin = xit_in(rb.res, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
         D3D12_VERTEX_BUFFER_VIEW nv{ rb.va, (UINT)rb.bytes, gstr[q] };
         d3d12_cl->IASetVertexBuffers(q, 1, &nv);
+        RemovalPin::Refs(d3d12_cl, rb.res, "relocated vertex buffer");
         ctx.reloc_vb_mask |= (1u << q);
         if (q == 6) {
             v6 = 1;
@@ -469,6 +487,7 @@ static void BindRelocatedBuffers(ComponentRun& run, ID3D12Resource* sk_inst)
     if (ires && ifmt && ctx.save_ib_set && g_buffer_reloc.Resolve(ires, &rb)) {
         xit_in(rb.res, D3D12_RESOURCE_STATE_INDEX_BUFFER);
         D3D12_INDEX_BUFFER_VIEW ni{ rb.va, (UINT)rb.bytes, ifmt == 2 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT };
+        RemovalPin::Refs(d3d12_cl, rb.res, "relocated index buffer");
         d3d12_cl->IASetIndexBuffer(&ni);
     }
     const bool i8 = MorphDump::Armed();
@@ -609,6 +628,7 @@ bool DrawComponent(DrawContext& ctx, int dm, const WwmiMod::Component* wc)
     EnterSectionScopes(run, scopes);
     ID3D12Resource* sk_inst = nullptr;
     unsigned sk_copy = 0;
+    unsigned sk_reads = 0;
     bool sk_first = false;
     {
         PROF(PROF_CS_Push);
@@ -621,8 +641,10 @@ bool DrawComponent(DrawContext& ctx, int dm, const WwmiMod::Component* wc)
             auto const& gs = g_command_lists.Gfx(cmd_list);
             if (gs.vb[6].stride) sk_inst = gs.vb[6].res;
         }
-        sk_copy = g_skel_copies.CopySlot(
-            cmd_list, dm, wc->index, ctx.claim.b4_cb.res, ctx.claim.b4_cb.va, ctx.claim.full_shadow, &sk_first);
+        const uint8_t palettes = BonePalettes(ctx);
+        const RootCbvBind& bones_cb = palettes == 1 ? ctx.claim.b3_cb : ctx.claim.b4_cb;
+        sk_copy = g_skel_copies.CopySlot(cmd_list, dm, wc->index, bones_cb.res, bones_cb.va, palettes,
+            ctx.claim.full_shadow, da.vs_hash, &sk_first, &sk_reads);
         if (sk_copy) {
             const RootCbvBind obj = ObjectCbOf(cmd_list);
             if (obj.res && obj.va)
@@ -651,7 +673,7 @@ bool DrawComponent(DrawContext& ctx, int dm, const WwmiMod::Component* wc)
         PROF(PROF_DI_PortSect);
         g_draw_stats.sections_this_frame.fetch_add(1, std::memory_order_relaxed); // GTEXMISS: sections before a miss
         std::optional<PortApi::SkelCopyScope> sk_scope;
-        if (sk_copy || sk_first) sk_scope.emplace(uns.c_str(), sk_copy);
+        if (sk_copy || sk_reads || sk_first) sk_scope.emplace(uns.c_str(), sk_copy, sk_reads);
         PublishDrawShaders(cmd_list, da.vs_hash);
 #ifdef WWMI_DEBUG
         const CmdState& bt_gs = g_command_lists.Gfx(cmd_list);

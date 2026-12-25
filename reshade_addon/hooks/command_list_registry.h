@@ -68,6 +68,9 @@ struct CmdState {
     uint64_t gfx_set = 0; // what is actually set in its place (the UID-cut or decensor variant); 0 = gfx_pso itself
     uint64_t gfx_restore() const { return gfx_set ? gfx_set : gfx_pso; }
     uint64_t cmp_pso = 0;
+    uint64_t rt_pso = 0; // the ray-tracing state object
+    enum class Bound : uint8_t { None, Graphics, Compute, RayTracing };
+    Bound last = Bound::None; // which of the three was set last: D3D12 has one slot for them all
 
     D3D12_VIEWPORT vp[16] = {};
     uint32_t vp_count = 0;
@@ -90,9 +93,9 @@ struct CmdCbvBinds {
     RootCbvBind binds[64];
 };
 
-// The game's graphics root signature and every root argument it set on it, to put back after a draw of ours bound
-// its own signature on the game's list (draw_restore.cpp RestoreGameRoot).
-struct CmdGfxRoot {
+// The game's root signature and every root argument it set on it, to put back after work of ours bound its own on the
+// game's list: graphics for a draw (draw_restore.cpp RestoreGameRoot), compute for a dispatch (compute_restore.h).
+struct CmdRootArgs {
     enum Kind : uint8_t { kNone, kTable, kCbv, kSrv, kUav };
     struct Constant {
         uint8_t param = 0;
@@ -141,7 +144,8 @@ struct CmdBlock {
     CmdHeaps heaps;
     uint64_t gfx_layout = 0; // active graphics root signature for this list
     uint64_t cmp_layout = 0; // ... and the compute one
-    CmdGfxRoot gfx_root;
+    CmdRootArgs gfx_root;
+    CmdRootArgs cmp_root;
     uint64_t gen = 1;
     uint64_t drew_gen = 0; // the recording (gen) a game draw was recorded in
     uint64_t frame_end_gen = 0; // the recording a back-buffer-sized texture went to COMMON in: the game's frame end
@@ -153,6 +157,7 @@ struct CmdBlock {
     std::vector<BbNote>
         bb_notes; // B23: back-buffer-sized textures moved to or from COMMON in recording bb_notes_gen (BBCOMMON)
     uint64_t bb_notes_gen = 0;
+    bool cmp_put_back = false; // CMPKEPT: cmp_root went back after work of ours, and the game has set no other since
 #endif
 };
 
@@ -168,7 +173,8 @@ public:
     CmdHeaps& Heaps(const void* cmd_list);
     uint64_t& GfxLayout(const void* cmd_list);
     uint64_t& CmpLayout(const void* cmd_list);
-    CmdGfxRoot& GfxRoot(const void* cmd_list);
+    CmdRootArgs& GfxRoot(const void* cmd_list);
+    CmdRootArgs* CmpRoot(const void* cmd_list); // nullptr only for a null list
     // 0 for a null list: the port then keeps its old carry-over instead of guessing a recording.
     uint64_t Gen(const void* cmd_list);
     // A game draw in the list's current recording: its submission is game work a step can follow (present_hook.cpp).

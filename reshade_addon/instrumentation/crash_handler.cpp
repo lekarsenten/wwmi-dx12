@@ -91,6 +91,52 @@ void Write(FILE* f, const char* fmt, ...)
     va_end(ap);
 }
 
+void WriteFrame(FILE* f, unsigned i, uintptr_t a)
+{
+    if (AddressIsOurs(a))
+        Write(f, "   * [%02u] %p  +0x%zx\n", i, (void*)a, (size_t)(a - g_self_base));
+    else
+        Write(f, "     [%02u] %p\n", i, (void*)a);
+}
+
+bool InAModule(uintptr_t a)
+{
+    HMODULE hm = nullptr;
+    return a &&
+        GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)a, &hm) &&
+        hm;
+}
+
+void WriteBadCallCallers(FILE* f, const CONTEXT* fault)
+{
+    if (!fault || InAModule((uintptr_t)fault->Rip)) return;
+    CONTEXT c = *fault;
+    __try {
+        c.Rip = *reinterpret_cast<const DWORD64*>(c.Rsp);
+        c.Rsp += sizeof(DWORD64);
+        Write(f, "  called through a bad pointer from:\n");
+        for (unsigned i = 0; c.Rip; ++i) {
+            WriteFrame(f, i, (uintptr_t)c.Rip);
+            const DWORD64 sp = c.Rsp;
+            DWORD64 base = 0;
+            if (RUNTIME_FUNCTION* const fn = RtlLookupFunctionEntry(c.Rip, &base, nullptr)) {
+                void* handler_data = nullptr;
+                DWORD64 frame = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fn, &c, &handler_data, &frame, nullptr);
+            } else if (InAModule((uintptr_t)c.Rip)) {
+                c.Rip = *reinterpret_cast<const DWORD64*>(c.Rsp);
+                c.Rsp += sizeof(DWORD64);
+            } else {
+                break;
+            }
+            if (c.Rsp <= sp) break;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Write(f, "     (the stack could not be read further)\n");
+    }
+}
+
 LONG CALLBACK Handler(EXCEPTION_POINTERS* ep)
 {
     if (!ep) return EXCEPTION_CONTINUE_SEARCH;
@@ -149,6 +195,7 @@ LONG CALLBACK Handler(EXCEPTION_POINTERS* ep)
         if (mine) Write(f, "  +0x%zx  <- look up in wwmi_dx12.map", (size_t)(a - g_self_base));
         Write(f, "\n");
     }
+    WriteBadCallCallers(f, ep->ContextRecord);
     fflush(f);
     fclose(f);
     if (g_cs_ready) LeaveCriticalSection(&g_cs);
@@ -177,13 +224,8 @@ int Filter(void* exception_pointers, const char* where)
                 (void*)g_self_base, WWMI_VERSION, WWMI_BUILD_SHA);
             void* frames[32] = {};
             const USHORT fn = RtlCaptureStackBackTrace(0, 32, frames, nullptr);
-            for (USHORT i = 0; i < fn; ++i) {
-                const uintptr_t a = (uintptr_t)frames[i];
-                if (AddressIsOurs(a))
-                    Write(f, "   * [%02u] %p  +0x%zx\n", (unsigned)i, (void*)a, (size_t)(a - g_self_base));
-                else
-                    Write(f, "     [%02u] %p\n", (unsigned)i, (void*)a);
-            }
+            for (USHORT i = 0; i < fn; ++i) WriteFrame(f, i, (uintptr_t)frames[i]);
+            WriteBadCallCallers(f, ep ? ep->ContextRecord : nullptr);
             Write(f, "  -> skipped this call; the addon is off until the game restarts\n");
             fflush(f);
             fclose(f);

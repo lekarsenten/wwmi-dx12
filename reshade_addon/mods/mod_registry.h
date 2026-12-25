@@ -55,6 +55,8 @@ public:
     bool GeomEnabled(int mod_id) const;
     uint32_t ClaimAge(int mod_id) const;
     bool OnScreen(int mod_id) const { return ClaimAge(mod_id) <= 4u; }
+    // Both declare a component on the same range of the same game mesh: two parts or outfits of one character.
+    static bool ShareMesh(int a, int b);
     // The geometry units discovered and described from their engine's parse, and the component table filled.
     void Build();
     static std::vector<DiscoveredMod> Discover();

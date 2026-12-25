@@ -2,53 +2,35 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 
 class WeatherFollow {
 public:
-    static constexpr uint64_t kRainPs0 = 0x110f4468021f28ebull;
-    static constexpr uint64_t kRainPs1 = 0x6e0414b3755c17daull;
-    static constexpr uint64_t kFloatSplashPs = 0x6411101866b32e22ull;
-    static constexpr uint64_t kFloatSplashVs = 0xdae05ec128b48374ull;
-    static constexpr uint64_t kRipplePs = 0x3faaca56655824d6ull;
-    static constexpr unsigned kRippleCb = 2;
-    static constexpr unsigned kRippleFirstRow = 1;
-    static constexpr unsigned kRippleRows = 4;
-    static constexpr float kRippleNear = 0.05f;
+    static constexpr uint64_t kDropSimCs = 0x2d91a1cdbd8194a0ull;
+    static constexpr float kDropGroups = 1.5f;
+    static constexpr float kDropSmoothing = 0.02f; // of one run, once a frame
+    static constexpr uint64_t kRippleCs = 0x71ab321b65e15ff8ull;
+    static constexpr uint64_t kFloatSimCs = 0x624c32bcaefa028full;
     static constexpr int64_t kDryDelayMs = 5000;
 
-    void NoteShaders(uint64_t vs, uint64_t ps, uint64_t pso)
+    void NoteDispatch(uint64_t cs, uint32_t groups)
     {
-        if (ps == kRainPs0 || ps == kRainPs1) {
+        if (cs == kDropSimCs) {
+            const float was = drop_groups_.load(std::memory_order_relaxed);
+            const float now = was + ((float)groups - was) * kDropSmoothing;
+            drop_groups_.store(now, std::memory_order_relaxed);
+            if (now < kDropGroups) return;
             rain_ms_.store(NowMs(), std::memory_order_relaxed);
-        } else if (ps == kFloatSplashPs && vs == kFloatSplashVs) {
+        } else if (cs == kRippleCs || cs == kFloatSimCs) {
             water_ms_.store(NowMs(), std::memory_order_relaxed);
-        } else if (ps == kRipplePs) {
-            ripple_pso_.store(pso, std::memory_order_relaxed);
-            return;
         } else {
             return;
         }
-        last_ps_.store(ps, std::memory_order_relaxed);
+        last_shader_.store(cs, std::memory_order_relaxed);
     }
 
-    uint64_t RipplePso() const { return ripple_pso_.load(std::memory_order_relaxed); }
-
-    void NoteRipple(const float (&rows)[kRippleRows][4])
-    {
-        float nearest = 1e9f;
-        for (const auto& r : rows)
-            for (int i = 0; i < 4; i += 2)
-                nearest = (std::min)(nearest, (std::max)(std::fabs(r[i] - 0.5f), std::fabs(r[i + 1] - 0.5f)));
-        ripple_off_.store(nearest, std::memory_order_relaxed);
-        if (nearest >= kRippleNear) return;
-        water_ms_.store(NowMs(), std::memory_order_relaxed);
-        last_ps_.store(kRipplePs, std::memory_order_relaxed);
-    }
-
-    uint64_t LastPs() const { return last_ps_.load(std::memory_order_relaxed); }
-    float RippleOffCentre() const { return ripple_off_.load(std::memory_order_relaxed); }
+    uint64_t LastShader() const { return last_shader_.load(std::memory_order_relaxed); }
+    float DropGroups() const { return drop_groups_.load(std::memory_order_relaxed); }
 
     void NoteMatcap() { matcap_seen_.store(true, std::memory_order_relaxed); }
 
@@ -103,9 +85,8 @@ private:
 
     std::atomic<int64_t> rain_ms_{ 0 };
     std::atomic<int64_t> water_ms_{ 0 };
-    std::atomic<uint64_t> ripple_pso_{ 0 };
-    std::atomic<float> ripple_off_{ 1e9f };
-    std::atomic<uint64_t> last_ps_{ 0 };
+    std::atomic<uint64_t> last_shader_{ 0 };
+    std::atomic<float> drop_groups_{ 0.f };
     std::atomic<bool> matcap_seen_{ false };
     std::atomic<Cause> cause_{ Cause::Off };
     std::atomic<float> wet_{ 1.f };

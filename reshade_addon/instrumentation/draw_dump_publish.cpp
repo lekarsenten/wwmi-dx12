@@ -199,7 +199,7 @@ void PublishGameTexturesForDump(command_list* cmd_list, bool game_draw)
     const uint64_t pso = g_command_lists.Gfx(cmd_list).gfx_pso;
     const DxilSrvRegs ps_regs = g_pipelines.SrvRegs(pso, 'p');
     const DxilSrvRegs vs_regs = g_pipelines.SrvRegs(pso, 'v');
-    auto publish_stage = [&](char stage, const RegBind* regs, const DxilSrvRegs& bound) {
+    auto publish_stage = [&](char stage, const RegFile& regs, const DxilSrvRegs& bound) {
         if (bound.parsed) {
             unsigned n = 0;
             for (unsigned r = 0; r < 128; ++r) n += bound.has(r) ? 1 : 0;
@@ -211,7 +211,7 @@ void PublishGameTexturesForDump(command_list* cmd_list, bool game_draw)
         }
         DumpSlots& pushed = SlotsOf(stage);
         for (uint32_t r = 0; r < 128; ++r) {
-            const RegBind& b = regs[r];
+            const RegBind b = regs[r];
             if (!bound.reads(r)) { // declared by the layout, never read by the shader
                 if (game_draw) { // an earlier draw's game texture there would be dumped as this draw's
                     PortApi::UnpushGameTexture(stage, r);
@@ -461,11 +461,11 @@ void PublishGameDrawForDump(command_list* cmd_list, bool injected, ID3D12Resourc
     }
     {
         const uint64_t layh = g_command_lists.GfxLayout(cmd_list);
-        RegBind b_vs[16];
-        RegBind b_ps[16];
+        RegFile b_vs;
+        RegFile b_ps;
         const bool mapped = layh && g_layouts.WithRegMap(layh, [&](const LayoutRegMap& m) {
-            std::copy(std::begin(m.b_vs), std::end(m.b_vs), b_vs);
-            std::copy(std::begin(m.b_ps), std::end(m.b_ps), b_ps);
+            b_vs = m.b_vs;
+            b_ps = m.b_ps;
         });
         char cbl[240];
         if (!mapped) {
@@ -474,9 +474,8 @@ void PublishGameDrawForDump(command_list* cmd_list, bool injected, ID3D12Resourc
             MigotoPort::FrameAnalysisNote(cbl);
         }
         for (const char stage : { 'v', 'p' }) {
-            const RegBind* regs = stage == 'v' ? b_vs : b_ps;
-            std::array<uint32_t, 16> declared{};
-            g_pipelines.CbufferBytes(pso, stage, declared);
+            const RegFile& regs = stage == 'v' ? b_vs : b_ps;
+            const CbSizes* const sizes = g_pipelines.Cbuffers(pso, stage);
             for (unsigned r = 0; mapped && r < (unsigned)MigotoPort::kMaxCB; ++r) {
                 MappedBind mb;
                 if (!ResolveMapped(cmd_list, regs[r], TargetClass::ConstantBuffer, false, mb)) continue;
@@ -485,8 +484,9 @@ void PublishGameDrawForDump(command_list* cmd_list, bool injected, ID3D12Resourc
                     MigotoPort::FrameAnalysisNote(cbl);
                     continue;
                 }
-                const bool by_shader = declared[r] != 0;
-                unsigned bytes = by_shader ? (declared[r] + 15u) & ~15u : CbBytes(mb.size);
+                const uint32_t declared = sizes ? (*sizes)[r] : 0u;
+                const bool by_shader = declared != 0;
+                unsigned bytes = by_shader ? (declared + 15u) & ~15u : CbBytes(mb.size);
                 if (by_shader && mb.size && mb.size < bytes) bytes = mb.size;
                 PortApi::PushGameConstantBufferRecord(stage, r, mb.res, mb.va, bytes);
                 SlotsOf(stage).cb[r] = true;
@@ -526,18 +526,18 @@ void DumpGameDispatch(command_list* cmd_list, bool shapekey, uint64_t cs_hash, u
     const uint64_t layh = g_command_lists.CmpLayout(cmd_list);
     const bool mapped = layh && g_layouts.WithRegMap(layh, [&](const LayoutRegMap& m) { rm = m; });
     bool char_data = shapekey;
-    auto scan = [&](const RegBind* regs, unsigned n, TargetClass kind) {
-        for (unsigned r = 0; r < n; ++r) {
+    auto scan = [&](const RegFile& regs, TargetClass kind) {
+        regs.ForEach([&](uint32_t r, const RegBind& b) {
             MappedBind mb;
-            if (!ResolveMapped(cmd_list, regs[r], kind, true, mb)) continue;
+            if (!ResolveMapped(cmd_list, b, kind, true, mb)) return;
             found.push_back(Found{ kind, r, mb });
             if (!char_data) char_data = g_recognition.InSkinBand(mb.va) || g_recognition.IsCharMeshVb0(mb.va);
-        }
+        });
     };
     if (mapped) {
-        scan(rm.t_cs, (unsigned)std::size(rm.t_cs), TargetClass::ShaderResource);
-        scan(rm.u_cs, (unsigned)std::size(rm.u_cs), TargetClass::UnorderedAccessView);
-        scan(rm.b_cs, (unsigned)std::size(rm.b_cs), TargetClass::ConstantBuffer);
+        scan(rm.t_cs, TargetClass::ShaderResource);
+        scan(rm.u_cs, TargetClass::UnorderedAccessView);
+        scan(rm.b_cs, TargetClass::ConstantBuffer);
     }
     if (!MigotoPort::FrameAnalysisWantGameDispatch(char_data)) return;
 

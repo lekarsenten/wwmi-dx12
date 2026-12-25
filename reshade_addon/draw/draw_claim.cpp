@@ -95,6 +95,7 @@ bool RunDrawShaderOverrides(const DrawArgs& da, std::optional<PortApi::EngineSco
             if (draw_gs_h) sk |= RunShaderOverrides(draw_gs_h, &ddi, cmd_list);
             if (draw_ps_h) sk |= RunShaderOverrides(draw_ps_h, &ddi, cmd_list);
         }
+        if (sk && on_list && on_list->Undrawn()) return false; // its replacement is not there: the game's own draw stays
         if (on_list) StampOverrideSrvs(cmd_list, srv_gen0);
         if (sk) {
             if (g_debug && DiagOnce("SHADEROVR-SKIP", (int)((vs_hash ^ draw_ps_h) ^ ((vs_hash ^ draw_ps_h) >> 32)))) {

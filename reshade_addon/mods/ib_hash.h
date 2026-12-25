@@ -25,6 +25,7 @@ void ForgetRange(uint64_t va, uint64_t bytes);
 void DrainQueue(); // collects the last dispatch's result once its fence passed
 bool Record(ID3D12GraphicsCommandList* cl); // records the next queued hash into cl; true = something recorded
 void Submitted(ID3D12Fence* fence, uint64_t value); // the fence that completes the list Record wrote into
+void NotSubmitted(); // that list was dropped: its hash is asked again at the mesh's next draw
 void LogInflight(const char* why);
 
 }

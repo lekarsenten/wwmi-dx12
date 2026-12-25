@@ -4,8 +4,10 @@
 
 #include <reshade.hpp>
 #include <d3d12.h>
+#include <algorithm>
 #include <cstdint>
 #include <string>
+#include <vector>
 #include "../mods/target_class.h"
 
 struct SkBinding {
@@ -30,9 +32,10 @@ struct SkU0Ident {
     unsigned off = 0; // ... and the descriptor offset within that table
     unsigned size = 0; // the resolved buffer's extent, 0 if it could not be established
     unsigned desc = 0; // crc32c of the reconstructed D3D11_BUFFER_DESC -- the ini's `hash =`
-    int declared = 0; // exactly one on-screen mod claimed it (never a tie -- see the gate)
-    int owner = -1; // that mod's index, or -1
-    int claims = 0; // how many claimed it; >1 is a REFUSAL, not a tie to break
+    int declared = 0; // one on-screen mod claimed it, or several on the same mesh: published for `owners`
+    int owner = -1; // that mod's index (the first of several), or -1
+    int claims = 0; // how many claimed it; >1 is a REFUSAL, not a tie to break, unless they share a mesh
+    std::vector<int> owners; // the mods it is published for; empty when refused
     int live = 0; // the resource is live (ResourceTracker), so safe to dereference
     int push = -1; // PushGameComputeUav result, -1 = never attempted
     int why = 1; // 0 ok, 1 no u0 bound, 2 heap miss, 3 no resource, 4/5 extent failed
@@ -51,6 +54,8 @@ struct SkU0Ident {
     unsigned geo_hi = 0;
     int geo = 0;
     ID3D12Resource* inst = nullptr; // the game's u0 this dispatch published under, before relocation
+
+    bool OwnedBy(int mod) const { return owner == mod || std::find(owners.begin(), owners.end(), mod) != owners.end(); }
 };
 
 // Which buffer is this dispatch's u0, and whose character owns it (sk_resolve.cpp).

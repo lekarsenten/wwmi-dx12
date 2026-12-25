@@ -89,6 +89,7 @@ exit /b 0</Command>
     <ClCompile Include="reshade_addon\hooks\rt_block_hooks.cpp" />
     <ClCompile Include="reshade_addon\hooks\cmd_bind_hooks.cpp" />
     <ClCompile Include="reshade_addon\hooks\command_list_registry.cpp" />
+    <ClCompile Include="reshade_addon\hooks\compute_restore.cpp" />
     <ClCompile Include="reshade_addon\hooks\descriptor_shadow.cpp" />
     <ClCompile Include="reshade_addon\hooks\stamp_ledger.cpp" />
     <ClCompile Include="reshade_addon\hooks\resource_tracker.cpp" />
@@ -115,15 +116,23 @@ exit /b 0</Command>
     <ClCompile Include="reshade_addon\draw\draw_texswap.cpp" />
     <ClCompile Include="reshade_addon\draw\draw_inject.cpp" />
     <ClCompile Include="reshade_addon\draw\draw_restore.cpp" />
+    <ClCompile Include="reshade_addon\draw\game_vs_draw.cpp" />
     <ClCompile Include="reshade_addon\draw\draw_component.cpp" />
     <ClCompile Include="reshade_addon\draw\draw_skel_copies.cpp" />
+    <ClCompile Include="reshade_addon\draw\skel_copy_match.cpp" />
     <ClCompile Include="reshade_addon\draw\draw_sectex.cpp" />
     <ClCompile Include="reshade_addon\draw\draw_section_draw.cpp" />
     <ClCompile Include="reshade_addon\draw\section_ps_stamp.cpp" />
     <ClCompile Include="reshade_addon\mods\character_recognition.cpp" />
     <ClCompile Include="reshade_addon\instrumentation\removal_pin.cpp" />
     <ClCompile Include="reshade_addon\hooks\dxil_psv.cpp" />
+    <ClCompile Include="reshade_addon\rabbitfx\dxil_text.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\rfx_dxil.cpp" />
+    <ClCompile Include="reshade_addon\rabbitfx\regex_dxil.cpp" />
+    <ClCompile Include="reshade_addon\rabbitfx\mod_pso_worker.cpp" />
+    <ClCompile Include="reshade_addon\rabbitfx\regex_patch.cpp" />
+    <ClCompile Include="reshade_addon\rabbitfx\regex_shaders.cpp" />
+    <ClCompile Include="reshade_addon\rabbitfx\regex_view.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_toggles.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_identity.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_rules.cpp" />
@@ -218,6 +227,7 @@ exit /b 0</Command>
     <ClCompile Include="reshade_addon\textures\mod_texture_store.cpp" />
     <ClCompile Include="reshade_addon\core\dxil_cb.cpp" />
     <ClCompile Include="reshade_addon\core\gpu_progress.cpp" />
+    <ClCompile Include="reshade_addon\core\game_residency.cpp" />
     <ClCompile Include="reshade_addon\core\vram_ledger.cpp" />
     <ClCompile Include="reshade_addon\core\log.cpp" />
   </ItemGroup>
@@ -231,6 +241,7 @@ exit /b 0</Command>
     <ClInclude Include="reshade_addon\rt\rt_diag_dispatch.h" />
     <ClInclude Include="reshade_addon\rt\rt_draw.h" />
     <ClInclude Include="reshade_addon\rt\rt_hooks.h" />
+    <ClInclude Include="reshade_addon\core\handle_table.h" />
     <ClInclude Include="reshade_addon\rt\rt_pal_record.h" />
     <ClInclude Include="reshade_addon\rt\rt_rings.h" />
     <ClInclude Include="reshade_addon\core\buffer_view_fit.h" />
@@ -242,6 +253,7 @@ exit /b 0</Command>
     <ClInclude Include="reshade_addon\core\dxil_cb.h" />
     <ClInclude Include="reshade_addon\core\fnv.h" />
     <ClInclude Include="reshade_addon\core\gpu_progress.h" />
+    <ClInclude Include="reshade_addon\core\game_residency.h" />
     <ClInclude Include="reshade_addon\core\vram_ledger.h" />
     <ClInclude Include="reshade_addon\core\gpu_queue.h" />
     <ClInclude Include="reshade_addon\core\log.h" />
@@ -316,8 +328,15 @@ for (int i = 0; i < versionParts.Length && i < 4; ++i)
 }
 string[] rfxFiles =
 {
+    @"reshade_addon\rabbitfx\dxil_text.cpp",
+    @"reshade_addon\rabbitfx\dxil_text.h",
     @"reshade_addon\rabbitfx\rfx_dxil.cpp",
     @"reshade_addon\rabbitfx\rfx_dxil.h",
+    @"reshade_addon\rabbitfx\regex_dxil.cpp",
+    @"reshade_addon\rabbitfx\regex_dxil.h",
+    @"reshade_addon\migoto\regex_insert.cpp",
+    @"reshade_addon\migoto\regex_insert.h",
+    @"reshade_addon\migoto\dx11_text.h",
     @"reshade_addon\rfx_glow_ir.inc",
     @"reshade_addon\rfx_matcap_ir.inc",
     @"reshade_addon\rabbitfx\rfx_patch.h",

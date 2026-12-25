@@ -12,6 +12,7 @@
 #include "hooks_toggles.h"
 #include "../instrumentation/diag_gate.h"
 #include "../instrumentation/shader_capture.h"
+#include "../rabbitfx/regex_shaders.h"
 #include "../rabbitfx/pso_clone.h"
 #include "../rabbitfx/rfx_patch.h"
 #include "../migoto/dx12_input_layout.h"
@@ -55,69 +56,6 @@ struct HookTimer {
 };
 }
 
-// Open addressing; a slot is made once per handle (the runtime recycles handles, so the key count is bounded by
-// the peak of live PSOs) under add_, and the table doubles at half full. A replaced table is kept, never freed,
-// so a lookup still inside it stays safe. A hash is only ever written non-zero; a destroyed PSO's are zeroed.
-uint32_t PipelineRegistry::Hash(uint64_t key, uint32_t cap)
-{
-    return (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 40) & (cap - 1);
-}
-
-PipelineRegistry::Slot* PipelineRegistry::FindIn(const Tab* t, uint64_t key)
-{
-    for (uint32_t i = Hash(key, t->cap);; i = (i + 1) & (t->cap - 1)) {
-        const uint64_t k = t->e[i].key.load(std::memory_order_acquire);
-        if (k == key) return &t->e[i];
-        if (k == 0) return nullptr;
-    }
-}
-
-PipelineRegistry::Slot* PipelineRegistry::PutIn(Tab* t, uint64_t key) // under add_; the key is published last
-{
-    uint32_t i = Hash(key, t->cap);
-    while (t->e[i].key.load(std::memory_order_relaxed)) i = (i + 1) & (t->cap - 1);
-    return &t->e[i];
-}
-
-PipelineRegistry::Slot* PipelineRegistry::SlotOf(uint64_t key, bool create)
-{
-    if (!key) return nullptr;
-    if (Slot* s = FindIn(tab_.load(std::memory_order_acquire), key)) return s;
-    if (!create) return nullptr;
-    std::lock_guard lock(add_);
-    Tab* t = tab_.load(std::memory_order_relaxed);
-    if (Slot* s = FindIn(t, key)) return s;
-    if ((used_ + 1) * 2 > t->cap) {
-        Tab* g = new Tab{ t->cap * 2, new Slot[t->cap * 2] };
-        for (uint32_t i = 0; i < t->cap; ++i) {
-            const Slot& o = t->e[i];
-            const uint64_t k = o.key.load(std::memory_order_relaxed);
-            if (!k) continue;
-            Slot* n = PutIn(g, k);
-            n->vc.store(o.vc.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->ps.store(o.ps.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->gs.store(o.gs.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->dc.store(o.dc.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->psr.store(o.psr.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->text.store(o.text.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->uc.store(o.uc.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->ucz.store(o.ucz.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->chr.store(o.chr.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->chrg.store(o.chrg.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->vb6.store(o.vb6.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->outline.store(o.outline.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->stand_in.store(o.stand_in.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            n->key.store(k, std::memory_order_release);
-        }
-        tab_.store(g, std::memory_order_release);
-        t = g;
-    }
-    Slot* s = PutIn(t, key);
-    s->key.store(key, std::memory_order_release);
-    ++used_;
-    return s;
-}
-
 bool PipelineRegistry::CharacterPs(Slot* s, uint64_t ps)
 {
     const uint32_t gen = char_ps_gen_.load(std::memory_order_acquire);
@@ -133,19 +71,20 @@ bool PipelineRegistry::CharacterPs(Slot* s, uint64_t ps)
     return s->chr.load(std::memory_order_acquire);
 }
 
-void PipelineRegistry::BoundHashes(uint64_t pso, uint64_t* vs_or_cs, uint64_t* ps, uint64_t* gs)
+bool PipelineRegistry::BoundHashes(uint64_t pso, uint64_t* vs_or_cs, uint64_t* ps, uint64_t* gs)
 {
     *vs_or_cs = *ps = *gs = 0;
-    if (const Slot* s = SlotOf(pso, false)) {
-        *vs_or_cs = s->vc.load(std::memory_order_acquire);
-        *ps = s->ps.load(std::memory_order_acquire);
-        *gs = s->gs.load(std::memory_order_acquire);
-    }
+    const Slot* s = slots_.Find(pso);
+    if (!s) return false;
+    *vs_or_cs = s->vc.load(std::memory_order_acquire);
+    *ps = s->ps.load(std::memory_order_acquire);
+    *gs = s->gs.load(std::memory_order_acquire);
+    return s->compute.load(std::memory_order_acquire);
 }
 
 uint64_t PipelineRegistry::DecensorVariant(device* dev, uint64_t pso)
 {
-    Slot* s = SlotOf(pso, false);
+    Slot* s = slots_.Find(pso);
     if (!s) return 0;
     const uint64_t ps = s->ps.load(std::memory_order_acquire);
     if (!ps || !CharacterPs(s, ps)) return 0;
@@ -158,12 +97,12 @@ uint64_t PipelineRegistry::DecensorVariant(device* dev, uint64_t pso)
 
 void PipelineRegistry::SetDecensorVariant(uint64_t pso, uint64_t variant)
 {
-    if (Slot* s = SlotOf(pso, false)) s->dc.store(variant ? variant : 1, std::memory_order_release);
+    if (Slot* s = slots_.Find(pso)) s->dc.store(variant ? variant : 1, std::memory_order_release);
 }
 
 void PipelineRegistry::NoteCharacterDraw(uint64_t pso)
 {
-    if (Slot* s = SlotOf(pso, false)) MarkCharacterPs(s, "drew a character -- decensored from its next bind");
+    if (Slot* s = slots_.Find(pso)) MarkCharacterPs(s, "drew a character -- decensored from its next bind");
 }
 
 void PipelineRegistry::MarkCharacterPs(Slot* s, const char* why)
@@ -183,7 +122,7 @@ void PipelineRegistry::MarkCharacterPs(Slot* s, const char* why)
 
 uint64_t PipelineRegistry::UidVariant(device* dev, uint64_t pso, uint32_t target)
 {
-    Slot* s = SlotOf(pso, false);
+    Slot* s = slots_.Find(pso);
     if (!s || !target || !s->text.load(std::memory_order_acquire)) return 0;
     uint32_t z = s->ucz.load(std::memory_order_acquire);
     if (z == target) {
@@ -199,32 +138,32 @@ uint64_t PipelineRegistry::UidVariant(device* dev, uint64_t pso, uint32_t target
 
 void PipelineRegistry::SetUidVariant(uint64_t pso, uint32_t target, uint64_t variant)
 {
-    if (Slot* s = SlotOf(pso, false))
+    if (Slot* s = slots_.Find(pso))
         if (s->ucz.load(std::memory_order_acquire) == target)
             s->uc.store(variant ? variant : 1, std::memory_order_release);
 }
 
 bool PipelineRegistry::ReadsStream6(uint64_t pso)
 {
-    const Slot* s = SlotOf(pso, false);
+    const Slot* s = slots_.Find(pso);
     return s && s->vb6.load(std::memory_order_acquire);
 }
 
 bool PipelineRegistry::IsOutline(uint64_t pso)
 {
-    const Slot* s = SlotOf(pso, false);
+    const Slot* s = slots_.Find(pso);
     return s && s->outline.load(std::memory_order_acquire);
 }
 
 void PipelineRegistry::SetOutline(uint64_t pso, uint64_t ps_hash)
 {
-    if (Slot* s = SlotOf(pso, false))
+    if (Slot* s = slots_.Find(pso))
         if (s->ps.load(std::memory_order_acquire) == ps_hash) s->outline.store(true, std::memory_order_release);
 }
 
 uint64_t PipelineRegistry::OutlineStandIn(device* dev, uint64_t pso)
 {
-    Slot* s = SlotOf(pso, false);
+    Slot* s = slots_.Find(pso);
     if (!s || !s->outline.load(std::memory_order_acquire)) return 0;
     const uint64_t v = s->stand_in.load(std::memory_order_acquire);
     if (v > 1) return v;
@@ -236,12 +175,12 @@ uint64_t PipelineRegistry::OutlineStandIn(device* dev, uint64_t pso)
 
 void PipelineRegistry::SetOutlineStandIn(uint64_t pso, uint64_t stand_in)
 {
-    if (Slot* s = SlotOf(pso, false)) s->stand_in.store(stand_in ? stand_in : 1, std::memory_order_release);
+    if (Slot* s = slots_.Find(pso)) s->stand_in.store(stand_in ? stand_in : 1, std::memory_order_release);
 }
 
 uint64_t PipelineRegistry::PsReadMask(uint64_t pso)
 {
-    const Slot* s = SlotOf(pso, false);
+    const Slot* s = slots_.Find(pso);
     return s ? s->psr.load(std::memory_order_acquire) : ~0ull;
 }
 
@@ -252,8 +191,7 @@ bool PipelineRegistry::Facts::operator==(const Facts& o) const
             memcmp(a.kind, b.kind, sizeof a.kind) == 0;
     };
     return same_srv(ps_srv, o.ps_srv) && same_srv(vs_srv, o.vs_srv) && vs_cb == o.vs_cb && ps_cb == o.ps_cb &&
-        cull == o.cull && ps_srv_ok == o.ps_srv_ok && vs_srv_ok == o.vs_srv_ok && vs_cb_ok == o.vs_cb_ok &&
-        ps_cb_ok == o.ps_cb_ok && cull_ok == o.cull_ok;
+        ps_srv_ok == o.ps_srv_ok && vs_srv_ok == o.vs_srv_ok && vs_cb_ok == o.vs_cb_ok && ps_cb_ok == o.ps_cb_ok;
 }
 
 uint64_t PipelineRegistry::Facts::Hash() const
@@ -269,11 +207,11 @@ uint64_t PipelineRegistry::Facts::Hash() const
         mix((uint64_t)r->unbounded | ((uint64_t)r->parsed << 1));
         for (uint8_t k : r->kind) mix(k);
     }
-    for (uint32_t b : vs_cb) mix(b);
-    for (uint32_t b : ps_cb) mix(b);
-    mix((uint64_t)cull);
-    mix((uint64_t)ps_srv_ok | ((uint64_t)vs_srv_ok << 1) | ((uint64_t)vs_cb_ok << 2) | ((uint64_t)ps_cb_ok << 3) |
-        ((uint64_t)cull_ok << 4));
+    for (const CbSizes* c : { &vs_cb, &ps_cb }) {
+        mix(c->all.size());
+        for (const CbSizes::One& b : c->all) mix(((uint64_t)b.reg << 32) | b.bytes);
+    }
+    mix((uint64_t)ps_srv_ok | ((uint64_t)vs_srv_ok << 1) | ((uint64_t)vs_cb_ok << 2) | ((uint64_t)ps_cb_ok << 3));
     return h;
 }
 
@@ -290,7 +228,7 @@ const PipelineRegistry::Facts* PipelineRegistry::Intern(const Facts& f)
 
 const PipelineRegistry::Facts* PipelineRegistry::FactsOf(uint64_t pso)
 {
-    const Slot* s = SlotOf(pso, false);
+    const Slot* s = slots_.Find(pso);
     return s ? s->facts.load(std::memory_order_acquire) : nullptr;
 }
 
@@ -305,7 +243,6 @@ DxilSrvRegs PipelineRegistry::SrvRegs(uint64_t pso, char stage)
 bool PipelineRegistry::VsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& bytes)
 {
     bytes = 0;
-    if (reg >= 16) return false;
     const Facts* f = FactsOf(pso);
     if (!f || !f->vs_cb_ok) return false;
     bytes = f->vs_cb[reg];
@@ -315,40 +252,24 @@ bool PipelineRegistry::VsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& byte
 bool PipelineRegistry::PsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& bytes)
 {
     bytes = 0;
-    if (reg >= 16) return false;
     const Facts* f = FactsOf(pso);
     if (!f || !f->ps_cb_ok) return false;
     bytes = f->ps_cb[reg];
     return true;
 }
 
-bool PipelineRegistry::CbufferBytes(uint64_t pso, char stage, std::array<uint32_t, 16>& bytes)
-{
-    bytes = {};
-    const Facts* f = FactsOf(pso);
-    if (!f) return false;
-    if (stage == 'p') {
-        if (!f->ps_cb_ok) return false;
-        bytes = f->ps_cb;
-        return true;
-    }
-    if (!f->vs_cb_ok) return false;
-    bytes = f->vs_cb;
-    return true;
-}
-
-bool PipelineRegistry::CullMode(uint64_t pso, cull_mode* out)
+const CbSizes* PipelineRegistry::Cbuffers(uint64_t pso, char stage)
 {
     const Facts* f = FactsOf(pso);
-    if (!f || !f->cull_ok) return false;
-    *out = f->cull;
-    return true;
+    if (!f) return nullptr;
+    if (stage == 'p') return f->ps_cb_ok ? &f->ps_cb : nullptr;
+    return f->vs_cb_ok ? &f->vs_cb : nullptr;
 }
 
 PipelineHookStats PipelineRegistry::TakeStats()
 {
-    return { init_n_.exchange(0), init_us_.exchange(0), init_max_us_.exchange(0), destroy_n_.exchange(0),
-        destroy_us_.exchange(0) };
+    return { init_n_.exchange(0), again_n_.exchange(0), init_us_.exchange(0), init_max_us_.exchange(0),
+        destroy_n_.exchange(0), destroy_us_.exchange(0) };
 }
 
 static thread_local std::vector<std::vector<uint8_t>> s_replace_keep;
@@ -443,15 +364,30 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
             if (elems && subobjects[i].count) {
                 input_layout = elems;
                 input_count = subobjects[i].count;
-                std::vector<MigotoPort::InputElement> in(subobjects[i].count);
-                for (uint32_t k = 0; k < subobjects[i].count; ++k) {
-                    in[k] = { elems[k].semantic, elems[k].semantic_index, (unsigned)elems[k].format,
-                        elems[k].buffer_binding, elems[k].offset, elems[k].instance_step_rate };
-                    if (elems[k].buffer_binding == 6) reads_vb6 = true;
-                }
-                MigotoPort::RecordInputLayout(pipeline.handle, in.data(), subobjects[i].count);
             }
         }
+    }
+    bool again = false;
+    if (const Slot* s = stand_in_for ? nullptr : slots_.Find(pipeline.handle);
+        s && s->known.load(std::memory_order_acquire)) {
+        again = s->vc.load(std::memory_order_acquire) == (cs_hash ? cs_hash : vs_hash) &&
+            s->ps.load(std::memory_order_acquire) == ps_hash && s->gs.load(std::memory_order_acquire) == gs_hash &&
+            s->compute.load(std::memory_order_acquire) == (cs_hash != 0);
+        if (!again) {
+            logger::report("PSO %llx: another pipeline where one on record was, its destroy not seen -- record dropped",
+                pipeline.handle);
+            Forget(dev, pipeline);
+        }
+    }
+    if (input_layout && !again) {
+        std::vector<MigotoPort::InputElement> in(input_count);
+        for (uint32_t k = 0; k < input_count; ++k) {
+            const input_element& e = input_layout[k];
+            in[k] = { e.semantic, e.semantic_index, (unsigned)e.format, e.buffer_binding, e.offset,
+                e.instance_step_rate };
+            if (e.buffer_binding == 6) reads_vb6 = true;
+        }
+        MigotoPort::RecordInputLayout(pipeline.handle, in.data(), input_count);
     }
     if (stand_in_for) {
         uint64_t src_ps = 0;
@@ -472,6 +408,14 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
     if (vs_code && !stand_in_for) g_shader_capture.Note(vs_hash, vs_code, vs_size, "vs");
     if (ps_code) g_shader_capture.Note(ps_hash, ps_code, ps_size, "ps");
     if (cs_code) g_shader_capture.Note(cs_hash, cs_code, cs_size, "cs");
+    if (vs_code && !stand_in_for) g_regex_shaders.Offer(vs_hash, 'v', vs_code, vs_size);
+    if (ps_code) g_regex_shaders.Offer(ps_hash, 'p', ps_code, ps_size);
+    if (cs_code) g_regex_shaders.Offer(cs_hash, 'c', cs_code, cs_size);
+    if (again) {
+        again_n_.fetch_add(1, std::memory_order_relaxed);
+        s_replace_keep.clear();
+        return;
+    }
     if (g_debug && vs_hash) { // log every distinct VS input layout (capped) -- incl. the depth VS
         static std::set<uint64_t> s_il_seen;
         bool fresh;
@@ -516,7 +460,7 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
     if (text)
         logger::write("UIDCUT: pso %llx draws UI text (ps=%016llx)", pipeline.handle, (unsigned long long)ps_hash);
     if (vs_hash || cs_hash || ps_hash || gs_hash)
-        if (Slot* s = SlotOf(pipeline.handle, true)) {
+        if (Slot* s = slots_.Get(pipeline.handle)) {
             s->dc.store(0, std::memory_order_release);
             s->psr.store(ps_reads, std::memory_order_release);
             s->text.store(text, std::memory_order_release);
@@ -527,27 +471,20 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
             s->vb6.store(reads_vb6, std::memory_order_release);
             s->outline.store(false, std::memory_order_release);
             s->stand_in.store(0, std::memory_order_release);
+            s->compute.store(cs_hash != 0, std::memory_order_release);
             if (vs_hash) s->vc.store(vs_hash, std::memory_order_release);
             if (cs_hash) s->vc.store(cs_hash, std::memory_order_release);
             if (ps_hash) s->ps.store(ps_hash, std::memory_order_release);
             if (gs_hash) s->gs.store(gs_hash, std::memory_order_release);
         }
-    { // the cull mode, for A8 (a mod's outline shell is its front-culling pass)
-        const rasterizer_desc* rs = nullptr;
-        for (uint32_t i = 0; i < subobject_count; ++i)
-            if (subobjects[i].type == pipeline_subobject_type::rasterizer_state && subobjects[i].count >= 1)
-                rs = static_cast<const rasterizer_desc*>(subobjects[i].data);
-        facts.cull_ok = rs != nullptr;
-        if (rs) facts.cull = rs->cull_mode;
-    }
     {
         std::vector<DxilCbuf> cbs;
         std::string why;
         const bool ok = vs_code && DxilCbuffers(vs_code, vs_size, cbs, &why);
-        std::array<uint32_t, 16> by_reg{};
+        CbSizes by_reg;
         if (ok)
             for (const DxilCbuf& c : cbs)
-                if (c.space == 0 && c.reg < 16) by_reg[c.reg] = c.bytes;
+                if (c.space == 0) by_reg.Set(c.reg, c.bytes);
         facts.vs_cb_ok = ok;
         if (ok) facts.vs_cb = by_reg;
         if (g_debug && vs_code && DiagOnce("VSCBUF", (int)(vs_hash ^ (vs_hash >> 32)))) {
@@ -568,23 +505,25 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
     {
         std::vector<DxilCbuf> cbs;
         const bool ok = ps_code && DxilCbuffers(ps_code, ps_size, cbs, nullptr);
-        std::array<uint32_t, 16> by_reg{};
+        CbSizes by_reg;
         if (ok)
             for (const DxilCbuf& c : cbs)
-                if (c.space == 0 && c.reg < 16) by_reg[c.reg] = c.bytes;
+                if (c.space == 0) by_reg.Set(c.reg, c.bytes);
         facts.ps_cb_ok = ok;
         if (ok) facts.ps_cb = by_reg;
     }
-    if (Slot* s = SlotOf(pipeline.handle, true)) s->facts.store(Intern(facts), std::memory_order_release);
+    if (Slot* s = slots_.Get(pipeline.handle)) s->facts.store(Intern(facts), std::memory_order_release);
 
     if (vs_hash && ps_hash) g_pso_clones.Store(pipeline.handle, layout, subobject_count, subobjects);
     if (vs_hash && ps_hash && g_rfx_patch.DecensorCached(ps_hash))
-        if (Slot* s = SlotOf(pipeline.handle, false)) {
+        if (Slot* s = slots_.Find(pipeline.handle)) {
             MarkCharacterPs(s, "decensored in an earlier session -- decensored from its creation");
             if (g_settings.decensor) DecensorVariant(dev, pipeline.handle);
         }
     if (!stand_in_for && ps_hash && OutlineHide::Candidate(input_layout, input_count, ps_code, ps_size))
         g_outline_hide.Queue(pipeline.handle, ps_hash, ps_code, ps_size);
+
+    if (Slot* s = slots_.Find(pipeline.handle)) s->known.store(true, std::memory_order_release);
 
     // Shader-replacement bytes (allocated in on_create_pipeline) are now safe to free -- the pipeline is built.
     if (!stand_in_for && !s_replace_keep.empty()) s_replace_keep.clear();
@@ -596,10 +535,12 @@ void PipelineRegistry::Forget(device* device, pipeline pipeline)
     // The clone ring and the blend / glow variants are keyed by this handle, which the runtime recycles.
     g_pso_clones.Forget(device, pipeline.handle);
     {
-        if (Slot* s = SlotOf(pipeline.handle, false)) {
+        if (Slot* s = slots_.Find(pipeline.handle)) {
+            s->known.store(false, std::memory_order_release);
             s->vc.store(0);
             s->ps.store(0);
             s->gs.store(0);
+            s->compute.store(false);
             s->dc.store(0);
             s->psr.store(~0ull);
             s->text.store(false);

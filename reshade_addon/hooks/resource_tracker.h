@@ -1,14 +1,17 @@
 #pragma once
 #include <cstdint>
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <reshade.hpp>
 #include <d3d12.h>
 #include "descriptor_shadow.h" // ResInfo -- what is known of a buffer at its GPU address
 #include "../core/state_table.h"
 
-// The game's buffers by GPU address and back, from creation to destruction, and every resource's current state
-// from the game's barriers. A bind-time record is a pointer the game may have freed: this is where it is checked.
+// The game's buffers by GPU address and back, and its textures, from creation to destruction, and every resource's
+// current state from the game's barriers. A bind-time record is a pointer the game may have freed: this is where it
+// is checked.
 class ResourceTracker {
 public:
     void Add(uint64_t va, const ResInfo& info, uint64_t res);
@@ -18,6 +21,11 @@ public:
     bool Forget(uint64_t res, uint64_t* va, uint32_t* size);
     bool Live(uint64_t res) const;
     bool Live(const void* res) const { return Live(reinterpret_cast<uint64_t>(res)); }
+    void NoteTexture(uint64_t res);
+    void ForgetTexture(uint64_t res);
+    bool TextureLive(uint64_t res) const;
+    // The resource a descriptor record names still exists: a record stays until its slot is written again.
+    bool ViewedLive(const ResInfo& ri) const;
     // Liveness and the buffer's GPU address in one lookup; `va` is written only when the buffer is live.
     bool VaOf(uint64_t res, uint64_t* va) const;
     // Liveness and the record at the buffer's GPU address in one lookup.
@@ -43,6 +51,8 @@ private:
     mutable std::mutex mutex_; // guards at_va_ and va_of_
     std::unordered_map<uint64_t, ResInfo> at_va_;
     std::unordered_map<uint64_t, uint64_t> va_of_;
+    mutable std::shared_mutex textures_mutex_;
+    std::unordered_set<uint64_t> textures_;
     mutable ShardedStateTable state_;
 };
 extern ResourceTracker g_resources;

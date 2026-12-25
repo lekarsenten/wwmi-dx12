@@ -14,6 +14,7 @@
 #include "../migoto/frame_analysis_driver.h"
 #include "../hooks/command_list_registry.h"
 #include "../hooks/descriptor_shadow.h"
+#include "../migoto/dx12_bridge.h" // g_touched_compute_tables
 
 RfxBinder g_rfx_bind;
 
@@ -217,6 +218,7 @@ RfxBindState RfxBinder::BindThroughShadow(reshade::api::command_list* cmd_list, 
     heaps[nh++] = lease.heap;
     if (game_smp) heaps[nh++] = game_smp;
     cl->SetDescriptorHeaps(nh, heaps);
+    MigotoPort::g_touched_compute_tables = true;
     for (unsigned k = 0; k < nm; ++k) // every mirrored table -> its shadow copy
         cl->SetGraphicsRootDescriptorTable(mir[k].param, { sh_gpu0 + (UINT64)mir[k].cur * inc });
     RemovalPin::Ours(cl, "rfx-bind");

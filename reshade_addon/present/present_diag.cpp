@@ -159,13 +159,14 @@ void PresentDiag::Heartbeat(uint32_t texinj_last)
                 ms.dwLength = sizeof ms;
                 GlobalMemoryStatusEx(&ms);
                 logger::report(
-                    "PIPESTAT f=%u since the last: %llu pipeline(s) created, %.1f ms in our hook (slowest %.2f ms); "
+                    "PIPESTAT f=%u since the last: %llu pipeline(s) created, %.1f ms in our hook (slowest %.2f ms), "
+                    "%llu of them already on record; "
                     "%llu destroyed, %.1f ms | patch totals: %u patched, %u not, %u variant(s) | RAM free %.1f GiB, "
                     "commit %.1f of %.1f GiB",
                     g_frame_id, (unsigned long long)ph.created, ph.created_us / 1000.0, ph.created_max_us / 1000.0,
-                    (unsigned long long)ph.destroyed, ph.destroyed_us / 1000.0, cs.ps_patched, cs.ps_failed,
-                    cs.variants, ms.ullAvailPhys / kGiB, (ms.ullTotalPageFile - ms.ullAvailPageFile) / kGiB,
-                    ms.ullTotalPageFile / kGiB);
+                    (unsigned long long)ph.again, (unsigned long long)ph.destroyed, ph.destroyed_us / 1000.0,
+                    cs.ps_patched, cs.ps_failed, cs.variants, ms.ullAvailPhys / kGiB,
+                    (ms.ullTotalPageFile - ms.ullAvailPageFile) / kGiB, ms.ullTotalPageFile / kGiB);
             }
         }
     }
@@ -193,8 +194,7 @@ void PresentDiag::HealthHeartbeat()
             const PsoCloneStats ps = g_pso_clones.Stats();
             logger::write(
                 "PSOCLONE held=%zu (%.1f MB) shared code: %zu shader(s), %.1f MB; forgotten=%u variants_released=%u",
-                ps.clones, ps.bytes / kMiB, ps.code_blobs, ps.code_bytes / kMiB, ps.forgotten,
-                ps.variants_released);
+                ps.clones, ps.bytes / kMiB, ps.code_blobs, ps.code_bytes / kMiB, ps.forgotten, ps.variants_released);
         }
         {
             const RfxPatchStats cs = g_rfx_patch.Stats();

@@ -56,7 +56,7 @@ void TableReadSlots(reshade::api::command_list* cmd_list, ReadSlots& rs)
     }
     const bool mapped = g_layouts.WithRegMap(layh, [&](const LayoutRegMap& m) {
         for (unsigned r = 0; r < RegisterFileWidth(TargetClass::ShaderResource); ++r) {
-            const RegBind& b = m.t_gfx[r];
+            const RegBind b = m.t_gfx[r];
             if (b.param >= 64 || !b.is_table) continue;
             ++covered[b.param];
             if (!pr.has(r) && !vr.has(r)) continue;

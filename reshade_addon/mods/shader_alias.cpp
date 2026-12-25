@@ -153,6 +153,7 @@ const std::unordered_map<uint64_t, AliasEntry>& AliasIndex()
 std::shared_mutex g_pipe_alias_mtx;
 std::unordered_map<uint64_t, uint64_t> g_pipe_alias; // set from the debug pipe, looked up ahead of the table
 std::atomic<bool> g_pipe_alias_any{ false };
+std::atomic<uint32_t> g_pipe_alias_gen{ 0 }; // counts the pipe's changes: an OverrideMemo from before one is stale
 #endif
 
 } // namespace
@@ -221,6 +222,7 @@ std::string ShaderAliasCommand(const std::vector<std::string>& args)
         if (args[1] == "off") {
             const bool had = g_pipe_alias.erase(dx12) != 0;
             g_pipe_alias_any.store(!g_pipe_alias.empty());
+            g_pipe_alias_gen.fetch_add(1);
             if (had) logger::write("PIPE: alias %016llx off", (unsigned long long)dx12);
             return had ? "removed " + args[0] : "ERR no pipe alias for " + args[0];
         }
@@ -228,6 +230,7 @@ std::string ShaderAliasCommand(const std::vector<std::string>& args)
         if (!end || *end || !dx11) return "ERR not a shader hash: " + args[1];
         g_pipe_alias[dx12] = dx11;
         g_pipe_alias_any.store(true);
+        g_pipe_alias_gen.fetch_add(1);
         PortApi::RegisterShaderHash(dx11);
         logger::write("PIPE: alias dx12 %016llx -> dx11 %016llx", (unsigned long long)dx12, (unsigned long long)dx11);
         return args[0] + " -> " + args[1] +
@@ -289,6 +292,7 @@ struct OverrideMemo {
     uint64_t ps = 0;
     uint64_t gs = 0;
     const void* set = nullptr;
+    uint32_t pipe_gen = 0;
     bool alias = false;
     bool none = false;
     bool used = false;
@@ -298,18 +302,20 @@ struct OverrideMemo {
 
 bool ShaderOverridesNone(uint64_t vs, uint64_t ps, uint64_t gs)
 {
+    uint32_t pipe_gen = 0;
 #ifdef WWMI_DEBUG
-    if (g_pipe_alias_any.load(std::memory_order_relaxed)) return false;
+    pipe_gen = g_pipe_alias_gen.load();
 #endif
     thread_local std::array<OverrideMemo, 256> t_memo{};
     const void* const set = PortApi::OverrideHashesToken();
     const bool alias = g_sk_toggles.shader_hash_alias;
     const uint64_t k = vs ^ (ps * 0x9E3779B97F4A7C15ull) ^ (gs * 0xC2B2AE3D27D4EB4Full);
     OverrideMemo& m = t_memo[(k ^ (k >> 29)) & 255];
-    if (m.used && m.vs == vs && m.ps == ps && m.gs == gs && m.set == set && m.alias == alias) return m.none;
+    if (m.used && m.vs == vs && m.ps == ps && m.gs == gs && m.set == set && m.pipe_gen == pipe_gen && m.alias == alias)
+        return m.none;
     bool none = true;
     for (const uint64_t h : { vs, ps, gs })
         if (h && (PortApi::ShaderOverrideMatches(h) || PortApi::ShaderOverrideMatches(PairedShaderHash(h)))) none = false;
-    m = OverrideMemo{ vs, ps, gs, set, alias, none, true };
+    m = OverrideMemo{ vs, ps, gs, set, pipe_gen, alias, none, true };
     return none;
 }

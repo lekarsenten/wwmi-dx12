@@ -9,10 +9,12 @@
 
 namespace {
 constexpr float kBig = 3.4e38f;
+constexpr float kCutsceneAspect = 64.f / 27.f;
 
 struct UidPlace {
     bool right; // against the right edge, else the left
     bool bottom; // against the bottom edge, else the top
+    bool cutscene; // also in that corner of a letterboxed cutscene's picture
     float w; // UI pixels of a 1920x1080 screen
     float h;
     float lo[3];
@@ -20,13 +22,26 @@ struct UidPlace {
 };
 
 constexpr UidPlace kPlaces[] = {
-    { true, true, 270.72f, 22.68f, { 0.99f, 0.99f, 0.99f }, { kBig, kBig, kBig } },
-    { true, true, 270.72f, 22.68f, { 0.f, 0.f, 0.f }, { 0.f, 0.f, 0.f } },
-    { false, false, 672.f, 432.f, { 0.792f, 0.698f, -kBig }, { 0.793f, 0.699f, kBig } },
-    { false, true, 585.6f, 108.f, { 0.9097f, 0.9097f, 0.9097f }, { 0.9099f, 0.9099f, 0.9099f } },
-    { false, true, 576.f, 23.76f, { 0.9999f, 0.9999f, 0.9999f }, { kBig, kBig, kBig } },
-    { false, true, 576.f, 23.76f, { 0.f, 0.f, 0.f }, { 0.f, 0.f, 0.f } },
+    { true, true, true, 270.72f, 22.68f, { 0.99f, 0.99f, 0.99f }, { kBig, kBig, kBig } },
+    { true, true, true, 270.72f, 22.68f, { 0.f, 0.f, 0.f }, { 0.f, 0.f, 0.f } },
+    { false, false, false, 672.f, 432.f, { 0.792f, 0.698f, -kBig }, { 0.793f, 0.699f, kBig } },
+    { false, true, false, 585.6f, 108.f, { 0.9097f, 0.9097f, 0.9097f }, { 0.9099f, 0.9099f, 0.9099f } },
+    { false, true, false, 576.f, 23.76f, { 0.9999f, 0.9999f, 0.9999f }, { kBig, kBig, kBig } },
+    { false, true, false, 576.f, 23.76f, { 0.f, 0.f, 0.f }, { 0.f, 0.f, 0.f } },
 };
+
+RfxDxilCut CutAt(const UidPlace& p, float w, float top, float h)
+{
+    const float ui = (std::min)(w / 1920.f, h / 1080.f);
+    RfxDxilCut c{};
+    c.x0 = p.right ? w - p.w * ui : 0.f;
+    c.x1 = p.right ? w : p.w * ui;
+    c.y0 = top + (p.bottom ? h - p.h * ui : 0.f);
+    c.y1 = top + (p.bottom ? h : p.h * ui);
+    std::copy(std::begin(p.lo), std::end(p.lo), c.lo);
+    std::copy(std::begin(p.hi), std::end(p.hi), c.hi);
+    return c;
+}
 
 const char* const kTextInputs[] = { "COLOR0", "SV_IsFrontFace0", "SV_Position0", "TEXCOORD0", "TEXCOORD10_centroid0",
     "TEXCOORD11_centroid0" };
@@ -51,17 +66,11 @@ std::vector<RfxDxilCut> UidHide::Cuts(uint32_t target)
 {
     const float w = (float)(target >> 16);
     const float h = (float)(target & 0xFFFF);
-    const float ui = (std::min)(w / 1920.f, h / 1080.f);
+    const float picture = w / kCutsceneAspect;
     std::vector<RfxDxilCut> out;
     for (const UidPlace& p : kPlaces) {
-        RfxDxilCut c{};
-        c.x0 = p.right ? w - p.w * ui : 0.f;
-        c.x1 = p.right ? w : p.w * ui;
-        c.y0 = p.bottom ? h - p.h * ui : 0.f;
-        c.y1 = p.bottom ? h : p.h * ui;
-        std::copy(std::begin(p.lo), std::end(p.lo), c.lo);
-        std::copy(std::begin(p.hi), std::end(p.hi), c.hi);
-        out.push_back(c);
+        out.push_back(CutAt(p, w, 0.f, h));
+        if (p.cutscene && picture < h) out.push_back(CutAt(p, w, (h - picture) / 2.f, picture));
     }
     return out;
 }

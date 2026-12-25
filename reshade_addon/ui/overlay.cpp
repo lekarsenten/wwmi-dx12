@@ -424,10 +424,6 @@ bool OverlayPanel::DrawMaster()
         g_settings.Save(L"hide_uid", g_settings.hide_uid);
     if (NCheckbox("A6", "Hide character outlines", &g_settings.hide_char_outlines))
         g_settings.Save(L"hide_char_outlines", g_settings.hide_char_outlines);
-#ifdef WWMI_DEBUG
-    if (NCheckbox("A8", "Hide mod outlines", &g_settings.hide_outline))
-        g_settings.Save(L"hide_outline", g_settings.hide_outline);
-#endif
     {
         bool lookalike = g_settings.texlod_resemblance;
         if (NCheckbox("A13", "Match textures by look", &lookalike)) {
@@ -445,10 +441,10 @@ bool OverlayPanel::DrawMaster()
         }
         NHint("Mod textures on the game's distant copies.");
     }
-    if (NCheckbox("A12", "Load mod textures in the background", &g_settings.tex_deferred))
-        g_settings.Save(L"tex_background", g_settings.tex_deferred);
-    NHint("On: no stutter when a modded character appears; its textures show a moment later.\n"
-          "Off: textures from the first frame, with a short pause while they load.");
+    if (NCheckbox("A12", "Load mod textures and shaders in the background", &g_settings.background_loading))
+        g_settings.Save(L"tex_background", g_settings.background_loading);
+    NHint("On: no stutter when a mod appears; its textures and changed shaders show a moment later.\n"
+          "Off: they show from the first frame, with a short pause while they load.");
     if (NSliderInt("A19", "Mod texture budget", &g_settings.tex_mod_budget, 0, kTexBudgetSteps - 1,
             TexBudgetName(g_settings.tex_mod_budget)))
         g_settings.Save(L"tex_budget", g_settings.tex_mod_budget);
@@ -492,9 +488,11 @@ bool OverlayPanel::DrawMaster()
         g_settings.Save(L"buffers_in_vram", MigotoPort::g_buffers_in_vram);
     NHint("Off: system memory, for cards short on video memory; slower with large mods. Takes effect at the next "
           "launch.");
+#ifdef WWMI_DEBUG
     if (NCheckbox("A22", "DX11 shape keys: use this game's batch sizes", &g_sk_toggles.game_batches))
         g_settings.Save(L"shapekey_game_batches", g_sk_toggles.game_batches);
     NHint("On: faces of DX11 mods move as on DX11. Off: the ini's numbers.");
+#endif
     if (NCheckbox("A23", "dHash texture filters (WWMI 1.2.2)", &g_tex_toggles.dhash_filters))
         g_settings.Save(L"texture_filters", g_tex_toggles.dhash_filters);
     NHint("On: mods that pick game textures by dHash get them, as on DX11.");
@@ -522,13 +520,19 @@ bool OverlayPanel::DrawMaster()
                 g_settings.Save(L"weather_transition", g_settings.weather_transition_s);
             NHint("How long the look takes to come with rain and to go after rain or water.");
 #ifdef WWMI_DEBUG
-            static const char* const kCause[] = { "off", "no matcap mod drawn yet", "water seen", "rain seen",
-                "no rain or water seen" };
-            ImGui::Text("  Now: %s; look at %d%%; last ps %016llx; ripple %.3f off centre",
-                kCause[(int)g_weather.Now()], (int)(g_weather.Wet() * 100.f + 0.5f),
-                (unsigned long long)g_weather.LastPs(), g_weather.RippleOffCentre());
+            static const char* const kCause[] = { "off", "no matcap mod drawn yet", "water seen", "rain on a character",
+                "no rain on a character, no water" };
+            ImGui::Text("  Now: %s; look at %d%%; last shader %016llx; drop batches %.2f", kCause[(int)g_weather.Now()],
+                (int)(g_weather.Wet() * 100.f + 0.5f), (unsigned long long)g_weather.LastShader(),
+                g_weather.DropGroups());
 #endif
         }
+        if (NCheckbox("A29", "Mods that change game shaders (ShaderRegex)", &g_settings.shader_regex)) {
+            g_settings.Save(L"shader_regex", g_settings.shader_regex);
+            PortApi::EnableShaderRegex(g_settings.shader_regex);
+        }
+        NHint("In progress: turn it on at your own risk. Applies mods that change the game's own shaders. "
+              "Can cost some FPS.");
     }
     if (NCheckbox("A26", "Take back wrong texture matches named by the addon's update", &g_settings.seed_retractions))
         g_settings.Save(L"seed_retractions", g_settings.seed_retractions);

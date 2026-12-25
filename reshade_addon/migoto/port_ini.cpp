@@ -35,12 +35,10 @@ void PortRegisterKeyBinding(const wchar_t* section, LPCWSTR ini_key, const wchar
 
 bool PortSectionFolder(const wchar_t* section, wstring* ret)
 {
-    wchar_t base[MAX_PATH];
     wstring rel;
     if (!get_namespaced_section_path(section, &rel))
         return false;
-    MigotoPort::MigotoDir(base, MAX_PATH);
-    *ret = wstring(base) + rel;
+    *ret = MigotoPort::MigotoDir() + rel;
     while (!ret->empty() && (ret->back() == L'\\' || ret->back() == L'/'))
         ret->pop_back();
     return !ret->empty();
@@ -48,10 +46,8 @@ bool PortSectionFolder(const wchar_t* section, wstring* ret)
 
 bool PortIniNamespace(const wchar_t* abs_ini_path, wstring* ret)
 {
-    wchar_t base[MAX_PATH];
-    MigotoPort::MigotoDir(base, MAX_PATH);
     wstring path(abs_ini_path);
-    wstring root(base);
+    wstring root = MigotoPort::MigotoDir();
     for (auto& ch : path)
         if (ch == L'/') ch = L'\\';
     for (auto& ch : root)
@@ -69,6 +65,34 @@ bool PortIniNamespace(const wchar_t* abs_ini_path, wstring* ret)
         *ret = s.ini_namespace;
         return !ret->empty();
     }
+    return false;
+}
+
+static bool CustomShaderPsFile(const wstring& section, wstring* ret)
+{
+    const wstring* file = GetIniWstring(section.c_str(), L"ps");
+    const wstring base = MigotoPort::MigotoDir();
+    if (!file || base.empty()) return false;
+    wstring ns;
+    if (get_namespaced_section_path(section.c_str(), &ns) && !ns.empty()) {
+        *ret = base + ns + *file;
+        if (GetFileAttributes(ret->c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    }
+    *ret = base + *file;
+    return true;
+}
+
+bool PortCustomPixelShaderFile(const void* ps, wstring* ret)
+{
+    for (const auto& kv : customShaders)
+        if (ps && static_cast<const void*>(kv.second.ps) == ps) return CustomShaderPsFile(kv.first, ret);
+    return false;
+}
+
+bool PortCustomShaderPsFile(const CustomShader* cs, wstring* ret)
+{
+    for (const auto& kv : customShaders)
+        if (cs && &kv.second == cs) return CustomShaderPsFile(kv.first, ret);
     return false;
 }
 

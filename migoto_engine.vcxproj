@@ -155,6 +155,9 @@
     <ClCompile Include="reshade_addon\migoto\port_vars.cpp" />
     <ClCompile Include="reshade_addon\migoto\port_publish.cpp" />
     <ClCompile Include="reshade_addon\migoto\port_parse_index.cpp" />
+    <ClCompile Include="reshade_addon\migoto\regex_fit.cpp" />
+    <ClCompile Include="reshade_addon\migoto\regex_replace_fit.cpp" />
+    <ClCompile Include="reshade_addon\migoto\regex_insert.cpp" />
     <ClCompile Include="reshade_addon\migoto\port_dispatch.cpp" />
     <ClCompile Include="reshade_addon\migoto\key_gate.cpp" />
     <ClCompile Include="reshade_addon\migoto\command_observer.cpp" />
@@ -208,6 +211,11 @@
 
   <ItemGroup Label="Headers -- listed so they are browsable and searchable in Solution Explorer">
     <ClInclude Include="reshade_addon\migoto\dx12_context.h" />
+    <ClInclude Include="reshade_addon\migoto\regex_fit.h" />
+    <ClInclude Include="reshade_addon\migoto\regex_replace_fit.h" />
+    <ClInclude Include="reshade_addon\migoto\regex_insert.h" />
+    <ClInclude Include="reshade_addon\migoto\dx11_text.h" />
+    <ClInclude Include="reshade_addon\migoto\regex_body.h" />
     <ClInclude Include="reshade_addon\migoto\dx12_bridge.h" />
     <ClInclude Include="reshade_addon\migoto\prof_core.h" />
     <ClInclude Include="reshade_addon\migoto\port_toggles.h" />

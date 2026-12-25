@@ -70,6 +70,36 @@ bool ResourceTracker::Live(uint64_t res) const
     return va_of_.find(res) != va_of_.end();
 }
 
+void ResourceTracker::NoteTexture(uint64_t res)
+{
+    std::lock_guard lock(textures_mutex_);
+    textures_.insert(res);
+}
+
+void ResourceTracker::ForgetTexture(uint64_t res)
+{
+    std::lock_guard lock(textures_mutex_);
+    textures_.erase(res);
+}
+
+bool ResourceTracker::TextureLive(uint64_t res) const
+{
+    std::shared_lock lock(textures_mutex_);
+    return textures_.contains(res);
+}
+
+bool ResourceTracker::ViewedLive(const ResInfo& ri) const
+{
+    const uint64_t res = reinterpret_cast<uint64_t>(ri.res);
+    if (!res) return false;
+    if (g_tex_identity.HashOf(res)) return true;
+    if (ri.is_buffer ? Live(res) || TextureLive(res) : TextureLive(res) || Live(res)) return true;
+    if (g_debug && DiagOnce("VIEW-GONE", (int)(uint32_t)(res >> 4)))
+        logger::write("VIEW-GONE f=%u: a descriptor record names %p, a %s the game has freed -- not used", g_frame_id,
+            (void*)ri.res, ri.is_buffer ? "buffer" : "texture");
+    return false;
+}
+
 bool ResourceTracker::VaOf(uint64_t res, uint64_t* va) const
 {
     std::lock_guard lock(mutex_);
@@ -202,6 +232,7 @@ void on_init_resource(
     device*, const resource_desc& desc, const subresource_data* init_data, resource_usage, resource res)
 {
     g_hooks_stats.init_res_all.fetch_add(1, std::memory_order_relaxed);
+    if (desc.type != resource_type::buffer && res.handle) g_resources.NoteTexture(res.handle);
     if (desc.type == resource_type::buffer) {
         ID3D12Resource* d3d12_res = reinterpret_cast<ID3D12Resource*>(res.handle);
         if (d3d12_res) {
@@ -250,7 +281,7 @@ bool on_copy_buffer_region(command_list*, resource, uint64_t, resource dest, uin
 
 void on_destroy_resource(device*, resource res)
 {
-    RemovalPin::OnDestroyResource(reinterpret_cast<const void*>(res.handle));
+    RemovalPin::OnDestroyResource(reinterpret_cast<const void*>(res.handle), "the game");
     uint64_t gone_va = 0;
     uint32_t gone_bytes = 0;
     // Recorded BEFORE it is forgotten: this is the only moment the handle is known to have been ours.
@@ -260,6 +291,7 @@ void on_destroy_resource(device*, resource res)
     g_recognition.IbAnchorForget(gone_va, gone_bytes); // and the index-buffer anchor learned inside it
     g_rt_rings.ForgetRange(gone_va, gone_bytes); // and the RT skin rings inside it
     if (gone_va && gone_bytes) g_recognition.ForgetSkinOutRange(gone_va, gone_bytes); // and the skin-cache outputs
+    g_resources.ForgetTexture(res.handle);
     TexOnDestroyed(res.handle);
     if (g_hooks_toggles.reloc_forget_on_destroy) g_buffer_reloc.ForgetResource((uint64_t)res.handle);
     g_stamps.ForgetResource(res.handle); // re-stamp must not target a reused ptr's old slot
