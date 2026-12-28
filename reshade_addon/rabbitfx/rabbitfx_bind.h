@@ -65,7 +65,7 @@ private:
         bool operator==(const DecKey& o) const { return mc == o.mc && ps == o.ps; }
     };
     struct DecKeyHash {
-        size_t operator()(const DecKey& k) const { return (size_t)(k.mc * 0x9E3779B97F4A7C15ull ^ k.ps); }
+        size_t operator()(const DecKey& k) const { return (size_t)(k.mc * 0xE2EF0ADEBDB6194Full ^ k.ps); }
     };
     static constexpr uint16_t kLockFrames = 8;
     static constexpr uint16_t kRelockFrames = 32;

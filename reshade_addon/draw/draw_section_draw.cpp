@@ -163,7 +163,7 @@ static ID3D12PipelineState* RegexPatchedPso(reshade::api::command_list* cmd_list
     mp.code_size[4] = code->size();
     mp.blend = &blend;
     mp.root_signature = reinterpret_cast<ID3D12RootSignature*>(g_command_lists.GfxLayout(cmd_list));
-    mp.key = (code_hash ^ Fnv1a64(&blend, sizeof blend)) | 1ull;
+    mp.key = (code_hash ^ Fnv1a64(&blend, sizeof blend, 0x82F783184B0E3235ull)) | 1ull;
     ID3D12PipelineState* pso = g_pso_variants.ModShaders(cmd_list->get_device(), src_pso, mp);
     if (!pso) binds.clear();
     return pso;

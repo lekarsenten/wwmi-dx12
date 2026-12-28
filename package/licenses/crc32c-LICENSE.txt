@@ -1,4 +1,4 @@
-From third_party/3Dmigoto/crc32c-hw-1.0.5/src/crc32c.cpp:
+From third_party/3Dmigoto/ThirdPartyLibs/CRC32C/crc32c.cpp:
 
 /*
   Copyright (c) 2013 - 2014 Mark Adler, Robert Vazan

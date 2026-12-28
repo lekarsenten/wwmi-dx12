@@ -29,6 +29,7 @@
 #include "../core/d3d12_barrier.h"
 #include "../instrumentation/removal_pin.h" // REMOVAL-PIN tally: the copies this file records on the game's list
 
+#include <algorithm>
 #include <atomic> // COPY-REFUSED/COPY-OK counters in CopyResource
 #include <mutex>
 #include <set>
@@ -71,11 +72,12 @@ void SetSrvs(char stage, UINT start, UINT num, ID3D11ShaderResourceView* const* 
     }
 }
 
+static thread_local bool t_publishing = false; // PushGameTexture reads the slot back
+
 // A texture slot of the draw's game stages that their list reads, not written since the draw scope opened, holds the
 // game's texture there (DX11: their lists run in the game's state); the addon publishes it at the first read.
 void InheritSrvsForRead(char stage, UINT start, UINT num)
 {
-    static thread_local bool t_publishing = false; // PushGameTexture reads the slot back
     const Dx12Bridge* br = BridgeScope();
     if (!br || !br->game.publish_srv || t_publishing || (stage != 'v' && stage != 'p')) return;
     PipeState& st = State();
@@ -181,6 +183,11 @@ void SetSamplers(char stage, UINT start, UINT num, ID3D11SamplerState* const* ss
 }
 
 } // namespace
+
+bool PublishingForRead()
+{
+    return t_publishing;
+}
 
 uint32_t SrvWriteGen()
 {
@@ -876,6 +883,25 @@ void STDMETHODCALLTYPE Dx12Context::Unmap(ID3D11Resource* pResource, UINT)
     }
 }
 
+namespace {
+// A buffer copy in the bytes of the two ID3D12Resources, cut to what both hold.
+struct BufferCopy {
+    UINT64 dst_off = 0;
+    UINT64 src_off = 0;
+    UINT64 bytes = 0;
+    bool partial = false; // not the whole of both: CopyResource does not fit
+    BufferCopy() = default;
+    BufferCopy(const WrapResource* d, UINT64 dst_at, const WrapResource* s, UINT64 src_at, UINT64 want)
+        : dst_off(d->WindowOffset() + dst_at), src_off(s->WindowOffset() + src_at)
+    {
+        const UINT64 dw = d->dx12->GetDesc().Width;
+        const UINT64 sw = s->dx12->GetDesc().Width;
+        if (dst_off < dw && src_off < sw) bytes = (std::min)({ want, dw - dst_off, sw - src_off });
+        partial = bytes != dw || bytes != sw;
+    }
+};
+} // namespace
+
 void STDMETHODCALLTYPE Dx12Context::CopyResource(ID3D11Resource* pDst, ID3D11Resource* pSrc)
 {
     if (g_present_redraw) return;
@@ -953,11 +979,7 @@ void STDMETHODCALLTYPE Dx12Context::CopyResource(ID3D11Resource* pDst, ID3D11Res
         if (ID3D12GraphicsCommandList* dl = DumpReadbackList()) {
             const UINT64 dw = d->dx12->GetDesc().Width;
             const UINT64 sw = s->dx12->GetDesc().Width;
-            UINT64 src_off = 0;
-            if (s->gpu_va) {
-                const D3D12_GPU_VIRTUAL_ADDRESS sb = s->dx12->GetGPUVirtualAddress();
-                if (s->gpu_va > sb) src_off = s->gpu_va - sb;
-            }
+            const UINT64 src_off = s->WindowOffset();
             if (src_off || dw != sw) {
                 const UINT64 avail = (src_off < sw) ? (sw - src_off) : 0;
                 const UINT64 n = (dw < avail) ? dw : avail;
@@ -998,11 +1020,12 @@ void STDMETHODCALLTYPE Dx12Context::CopyResource(ID3D11Resource* pDst, ID3D11Res
     }
     FlushPendingUploads(b.cl);
     bool cs = false;
+    BufferCopy part;
     if (d->dim == D3D11_RESOURCE_DIMENSION_BUFFER && s->dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
+        part = BufferCopy(d, 0, s, 0, UINT64_MAX);
+        if (!part.bytes) return;
         GpuBracket _gt(b.cl, GT_ShimCopyCs);
-        const UINT64 dw = d->dx12->GetDesc().Width;
-        const UINT64 sw = s->dx12->GetDesc().Width;
-        cs = CopyBufferCs(b.cl, d, 0, s, 0, dw < sw ? dw : sw);
+        cs = CopyBufferCs(b.cl, d, part.dst_off, s, part.src_off, part.bytes);
     }
     if (!cs) {
         {
@@ -1012,7 +1035,10 @@ void STDMETHODCALLTYPE Dx12Context::CopyResource(ID3D11Resource* pDst, ID3D11Res
         }
         {
             GpuBracket _gt(b.cl, GT_ShimCopy);
-            b.cl->CopyResource(d->dx12, s->dx12);
+            if (part.partial)
+                b.cl->CopyBufferRegion(d->dx12, part.dst_off, s->dx12, part.src_off, part.bytes);
+            else
+                b.cl->CopyResource(d->dx12, s->dx12);
         }
     }
     if (DiagOnce("COPY-WHAT", (int)(reinterpret_cast<uintptr_t>(d->dx12) >> 4))) {
@@ -1096,18 +1122,19 @@ void STDMETHODCALLTYPE Dx12Context::CopySubresourceRegion(ID3D11Resource* pDst, 
     }
 
     if (d->dim == D3D11_RESOURCE_DIMENSION_BUFFER && s->dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
-        const UINT64 src_off = pSrcBox ? pSrcBox->left : 0;
-        const UINT64 bytes = pSrcBox ? (UINT64)(pSrcBox->right - pSrcBox->left) : s->dx12->GetDesc().Width;
+        const BufferCopy part(d, DstX, s, pSrcBox ? pSrcBox->left : 0,
+            pSrcBox ? (UINT64)(pSrcBox->right - pSrcBox->left) : UINT64_MAX);
+        if (!part.bytes) return;
         bool cs = false;
         {
             GpuBracket _gt(b.cl, GT_ShimCopyCs);
-            cs = CopyBufferCs(b.cl, d, DstX, s, src_off, bytes);
+            cs = CopyBufferCs(b.cl, d, part.dst_off, s, part.src_off, part.bytes);
         }
         if (!cs) {
             GpuBracket _gt(b.cl, GT_ShimCopy);
-            b.cl->CopyBufferRegion(d->dx12, DstX, s->dx12, src_off, bytes);
+            b.cl->CopyBufferRegion(d->dx12, part.dst_off, s->dx12, part.src_off, part.bytes);
         }
-        ProfGpuWork(PGW_ShimCopy, bytes);
+        ProfGpuWork(PGW_ShimCopy, part.bytes);
         RemovalPin::Ours(b.cl, "port-copy");
         return;
     }

@@ -406,7 +406,7 @@ void DispatchDiagSkinBlueprint(const DispatchArgs& da, const CmdState& state)
                 isSkin); // every skin-cache dispatch of the mod character, two frames
         const bool want_blueprint = isSkin && (g_rt_rings.Count() == 0 || rt_out != 0);
         if (want_blueprint) {
-            const uint64_t bk = cs_hash ^ (rt_out * 0x9E3779B97F4A7C15ull);
+            const uint64_t bk = cs_hash ^ (rt_out * 0x94CEDFA74068F673ull);
             if (DiagOnce("SKINCS-MESH", (int)(bk ^ (bk >> 32)))) {
                 std::unordered_set<uint64_t> meshVbs;
                 g_recognition.ForEachCharMeshVb0([&](uint64_t va, const CharVbOrigin&) {

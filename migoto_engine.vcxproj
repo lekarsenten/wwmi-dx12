@@ -46,15 +46,15 @@
     <ClCompile>
       <Optimization>MaxSpeed</Optimization>
       <DebugInformationFormat>None</DebugInformationFormat>
-      <LanguageStandard>stdcpp17</LanguageStandard>
+      <LanguageStandard>stdcpp20</LanguageStandard>
       <ConformanceMode>false</ConformanceMode>
       <AdditionalOptions>/permissive %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <ExceptionHandling>Async</ExceptionHandling>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <ForcedIncludeFiles>$(WwmiRoot)reshade_addon\migoto\port_compat.h</ForcedIncludeFiles>
-      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;MIGOTO_DX=11;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;CRC32C_STATIC;_CRT_SECURE_CPP_OVERLOAD_STANDARD_NAMES=1;_CRT_SECURE_CPP_OVERLOAD_STANDARD_NAMES_COUNT=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(WwmiRoot)reshade_addon\migoto;$(WwmiPristineDir);$(WwmiRefDir);$(WwmiRefDir)\HLSLDecompiler;$(WwmiRefDir)\D3D_Shaders;$(WwmiRefDir)\DirectXTK\Inc;$(WwmiRefDir)\DirectXTK\Src;$(WwmiRefDir)\crc32c-hw-1.0.5\include;$(WwmiRefDir)\pcre2;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>UNICODE;_UNICODE;NOMINMAX;_HAS_STD_BYTE=0;MIGOTO_DX=11;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;CRC32C_STATIC;_CRT_SECURE_CPP_OVERLOAD_STANDARD_NAMES=1;_CRT_SECURE_CPP_OVERLOAD_STANDARD_NAMES_COUNT=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiRoot)reshade_addon\migoto;$(WwmiPristineDir);$(WwmiRefDir);$(WwmiRefDir)\HLSLDecompiler;$(WwmiRefDir)\D3D_Shaders;$(WwmiRoot)third_party\DirectXTK\Inc;$(WwmiRoot)third_party\DirectXTex\DirectXTex;$(WwmiRefDir)\ThirdPartyLibs\CRC32C;$(WwmiPcre2Dir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Lib>
       <OutputFile>$(OutDir)migoto_engine.lib</OutputFile>
@@ -69,6 +69,7 @@
   </ItemDefinitionGroup>
 
   <Target Name="WwmiPristineSources" BeforeTargets="ClCompile">
+    <Copy SkipUnchangedFiles="true" SourceFiles="$(WwmiRoot)third_party\pcre2\src\config.h.generic;$(WwmiRoot)third_party\pcre2\src\pcre2.h.generic;$(WwmiRoot)third_party\pcre2\src\pcre2_chartables.c.dist" DestinationFiles="$(WwmiPcre2Dir)\config.h;$(WwmiPcre2Dir)\pcre2.h;$(WwmiPcre2Dir)\pcre2_chartables.c" />
     <ReadLinesFromFile File="$(WwmiRoot)reshade_addon\migoto\PRISTINE.txt">
       <Output TaskParameter="Lines" ItemName="WwmiPristineLine" />
     </ReadLinesFromFile>
@@ -90,22 +91,24 @@
   <ItemGroup Label="Their engine, UNMODIFIED from the submodule, plus port_globals.cpp (ours) -- NEVER edit theirs to fix our bugs">
     <ClCompile Include="$(WwmiPristineDir)\CommandList.cpp">
       <DisableSpecificWarnings>4244;4715;4477;4002;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <PreprocessorDefinitions>_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="reshade_addon\migoto\port_ini.cpp">
       <DisableSpecificWarnings>4244;4715;4477;4002;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <PreprocessorDefinitions>_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="reshade_addon\migoto\port_override.cpp">
       <DisableSpecificWarnings>4244;4715;4477;4002;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <PreprocessorDefinitions>_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="$(WwmiPristineDir)\ResourceHash.cpp">
       <DisableSpecificWarnings>4244;4715;4477;4002;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <PreprocessorDefinitions>_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiPristineDir)\SlotCache.cpp">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiPristineDir)\BindHazards.cpp">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="$(WwmiPristineDir)\HackerInputLayout.cpp">
@@ -113,27 +116,22 @@
     </ClCompile>
     <ClCompile Include="$(WwmiPristineDir)\profiling.cpp">
       <DisableSpecificWarnings>4244;4715;4477;4002;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <PreprocessorDefinitions>_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="$(WwmiPristineDir)\input.cpp">
       <DisableSpecificWarnings>4244;4715;4477;4002;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <PreprocessorDefinitions>_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="$(WwmiPristineDir)\util.cpp">
       <DisableSpecificWarnings>4244;4715;4477;4002;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <PreprocessorDefinitions>_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="$(WwmiPristineDir)\lock.cpp">
       <DisableSpecificWarnings>4244;4715;4477;4002;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <PreprocessorDefinitions>_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="$(WwmiPristineDir)\cursor.cpp">
       <DisableSpecificWarnings>4244;4715;4477;4002;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <PreprocessorDefinitions>_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="reshade_addon\migoto\port_globals.cpp" />
@@ -179,38 +177,232 @@
   </ItemGroup>
 
   <ItemGroup Label="Third party -- compiled WITHOUT the forced include and the migoto defines">
-    <ClCompile Include="$(WwmiRefDir)\DirectXTK\Src\DDSTextureLoader.cpp">
+    <ClCompile Include="$(WwmiRoot)third_party\DirectXTK\Src\DDSTextureLoader.cpp">
       <ForcedIncludeFiles />
-      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;CRC32C_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(WwmiRefDir)\DirectXTK\Inc;$(WwmiRefDir)\DirectXTK\Src;$(WwmiRefDir)\crc32c-hw-1.0.5\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;CRC32C_STATIC</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiRoot)third_party\DirectXTK\Inc</AdditionalIncludeDirectories>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
       <ObjectFileName>$(IntDir)tp_DDSTextureLoader.obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="$(WwmiRefDir)\DirectXTK\Src\WICTextureLoader.cpp">
+    <ClCompile Include="$(WwmiRoot)third_party\DirectXTK\Src\WICTextureLoader.cpp">
       <ForcedIncludeFiles />
-      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;CRC32C_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(WwmiRefDir)\DirectXTK\Inc;$(WwmiRefDir)\DirectXTK\Src;$(WwmiRefDir)\crc32c-hw-1.0.5\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;CRC32C_STATIC</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiRoot)third_party\DirectXTK\Inc</AdditionalIncludeDirectories>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
       <ObjectFileName>$(IntDir)tp_WICTextureLoader.obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="$(WwmiRefDir)\DirectXTK\Src\ScreenGrab.cpp">
+    <ClCompile Include="$(WwmiRoot)third_party\DirectXTK\Src\ScreenGrab.cpp">
       <ForcedIncludeFiles />
-      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;CRC32C_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(WwmiRefDir)\DirectXTK\Inc;$(WwmiRefDir)\DirectXTK\Src;$(WwmiRefDir)\crc32c-hw-1.0.5\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;CRC32C_STATIC</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiRoot)third_party\DirectXTK\Inc</AdditionalIncludeDirectories>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
       <ObjectFileName>$(IntDir)tp_ScreenGrab.obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="$(WwmiRefDir)\crc32c-hw-1.0.5\src\crc32c.cpp">
+    <ClCompile Include="$(WwmiRoot)third_party\DirectXTex\DirectXTex\DirectXTexUtil.cpp">
       <ForcedIncludeFiles />
-      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;CRC32C_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(WwmiRefDir)\DirectXTK\Inc;$(WwmiRefDir)\DirectXTK\Src;$(WwmiRefDir)\crc32c-hw-1.0.5\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;CRC32C_STATIC</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiRoot)third_party\DirectXTK\Inc</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <ObjectFileName>$(IntDir)tp_DirectXTexUtil.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRefDir)\ThirdPartyLibs\CRC32C\crc32c.cpp">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>UNICODE;_UNICODE;_HAS_STD_BYTE=0;CRC32C_STATIC</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiRoot)third_party\DirectXTK\Inc</AdditionalIncludeDirectories>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
       <ObjectFileName>$(IntDir)tp_crc32c.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_auto_possess.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_chkdint.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_compile.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_compile_cgroup.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_compile_class.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_config.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_context.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_convert.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_dfa_match.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_error.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_extuni.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_find_bracket.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_jit_compile.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_maketables.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_match.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_match_data.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_match_next.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_newline.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_ord2utf.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_pattern_info.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_script_run.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_serialize.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_string_utils.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_study.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_substitute.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_substring.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_tables.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_ucd.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_valid_utf.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiRoot)third_party\pcre2\src\pcre2_xclass.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="$(WwmiPcre2Dir)\pcre2_chartables.c">
+      <ForcedIncludeFiles />
+      <PreprocessorDefinitions>HAVE_CONFIG_H;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;SUPPORT_PCRE2_8;SUPPORT_JIT</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(WwmiPcre2Dir);$(WwmiRoot)third_party\pcre2\src</AdditionalIncludeDirectories>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
   </ItemGroup>
 
   <ItemGroup Label="Headers -- listed so they are browsable and searchable in Solution Explorer">
     <ClInclude Include="reshade_addon\migoto\dx12_context.h" />
+    <ClInclude Include="reshade_addon\migoto\ReShadeRuntime.hpp" />
     <ClInclude Include="reshade_addon\migoto\regex_fit.h" />
     <ClInclude Include="reshade_addon\migoto\regex_replace_fit.h" />
     <ClInclude Include="reshade_addon\migoto\regex_insert.h" />

@@ -70,7 +70,7 @@ private:
         unsigned* srv_epoch = nullptr; // per index: srv_epoch_ when its SRV slot was handed out; present thread
         std::atomic<uint64_t>* key = nullptr;
         std::atomic<uint32_t>* val = nullptr;
-        uint32_t slot(uint64_t k) const { return (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> shift) & (icap - 1); }
+        uint32_t slot(uint64_t k) const { return (uint32_t)((k * 0xCD34AA9AEEA3D9F1ull) >> shift) & (icap - 1); }
         void put_key(uint64_t k, uint32_t index);
         void drop_key(uint64_t k);
     };

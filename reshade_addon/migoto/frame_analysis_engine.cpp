@@ -19,7 +19,6 @@
 #include "util.h"
 #include "HackerDevice.h"
 #include "input.h"
-#include "D3D11Wrapper.h"
 #include <ScreenGrab.h>
 #include "dump_preview.h"   // PORT-LEAF: a .jpg beside a .dds their WIC writer could not make
 #include <wincodec.h>
@@ -58,7 +57,7 @@ FrameAnalysisContext::~FrameAnalysisContext()
 		fclose(frame_analysis_log);
 }
 
-void FrameAnalysisContext::vFrameAnalysisLog(char *fmt, va_list ap)
+void FrameAnalysisContext::vFrameAnalysisLog(const char *fmt, va_list ap)
 {
 	wchar_t filename[MAX_PATH];
 
@@ -95,7 +94,7 @@ void FrameAnalysisContext::vFrameAnalysisLog(char *fmt, va_list ap)
 	vfprintf(frame_analysis_log, fmt, ap);
 }
 
-void FrameAnalysisContext::FrameAnalysisLog(char *fmt, ...)
+void FrameAnalysisContext::FrameAnalysisLog(const char *fmt, ...)
 {
 	va_list ap;
 
@@ -113,7 +112,7 @@ void FrameAnalysisContext::FrameAnalysisLog(char *fmt, ...)
 	FrameAnalysisLog("3DMigoto " fmt, __VA_ARGS__); \
 } while (0)
 
-static void FrameAnalysisLogSlot(FILE *frame_analysis_log, int slot, char *slot_name)
+static void FrameAnalysisLogSlot(FILE *frame_analysis_log, int slot, const char *slot_name)
 {
 	if (slot_name)
 		fprintf(frame_analysis_log, "       %s:", slot_name);
@@ -196,7 +195,7 @@ void FrameAnalysisContext::FrameAnalysisLogResourceHash(ID3D11Resource *resource
 	fprintf(frame_analysis_log, "\n");
 }
 
-void FrameAnalysisContext::FrameAnalysisLogResource(int slot, char *slot_name, ID3D11Resource *resource)
+void FrameAnalysisContext::FrameAnalysisLogResource(int slot, const char *slot_name, ID3D11Resource *resource)
 {
 	if (!resource || !G->analyse_frame || !frame_analysis_log)
 		return;
@@ -207,7 +206,7 @@ void FrameAnalysisContext::FrameAnalysisLogResource(int slot, char *slot_name, I
 	FrameAnalysisLogResourceHash(resource);
 }
 
-void FrameAnalysisContext::FrameAnalysisLogView(int slot, char *slot_name, ID3D11View *view)
+void FrameAnalysisContext::FrameAnalysisLogView(int slot, const char *slot_name, ID3D11View *view)
 {
 	ID3D11Resource *resource;
 
@@ -399,12 +398,12 @@ ID3D11DeviceContext* FrameAnalysisContext::GetDumpingContext()
 }
 
 void FrameAnalysisContext::Dump2DResourceImmediateCtx(ID3D11Texture2D *staging,
-		wstring filename, bool stereo, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format)
+		wstring filename, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format)
 {
 	HRESULT hr = S_OK, dont_care;
 	wchar_t dedupe_filename[MAX_PATH];
 	wstring save_filename;
-	wchar_t *wic_ext = (stereo ? L".jps" : L".jpg");
+	const wchar_t *wic_ext = L".jpg";
 	size_t ext, save_ext;
 	bool wic_failed = false;   // PORT-LEAF
 
@@ -451,7 +450,7 @@ void FrameAnalysisContext::Dump2DResourceImmediateCtx(ID3D11Texture2D *staging,
 	if (FAILED(hr))
 		FALogErr("Failed to dump Texture2D %S -> %S: 0x%x\n", filename.c_str(), save_filename.c_str(), hr);
 
-	if (wic_failed && !stereo && mPreviewSource && (analyse_options & FrameAnalysisOptions::FMT_2D_AUTO)) {
+	if (wic_failed && mPreviewSource && (analyse_options & FrameAnalysisOptions::FMT_2D_AUTO)) {
 		filename.replace(ext, wstring::npos, wic_ext);
 		save_filename.replace(save_ext, wstring::npos, wic_ext);
 		if (GetFileAttributes(save_filename.c_str()) == INVALID_FILE_ATTRIBUTES)
@@ -475,7 +474,7 @@ void FrameAnalysisContext::Dump2DResourceImmediateCtx(ID3D11Texture2D *staging,
 }
 
 void FrameAnalysisContext::Dump2DResource(ID3D11Texture2D *resource, wchar_t
-		*filename, bool stereo, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format)
+		*filename, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format)
 {
 	HRESULT hr = S_OK;
 	ID3D11Texture2D *staging = resource;
@@ -492,8 +491,8 @@ void FrameAnalysisContext::Dump2DResource(ID3D11Texture2D *resource, wchar_t
 		desc = &staging_desc;
 
 	mPreviewSource = resource;   // PORT-LEAF
-	if (!DeferDump2DResource(staging, filename, stereo, desc, format))
-		Dump2DResourceImmediateCtx(staging, filename, stereo, desc, format);
+	if (!DeferDump2DResource(staging, filename, desc, format))
+		Dump2DResourceImmediateCtx(staging, filename, desc, format);
 	mPreviewSource = nullptr;    // PORT-LEAF
 
 	if (staging != resource)
@@ -501,13 +500,9 @@ void FrameAnalysisContext::Dump2DResource(ID3D11Texture2D *resource, wchar_t
 }
 
 HRESULT FrameAnalysisContext::CreateStagingResource(ID3D11Texture2D **resource,
-		D3D11_TEXTURE2D_DESC desc, bool stereo, bool msaa, DXGI_FORMAT format)
+		D3D11_TEXTURE2D_DESC desc, bool msaa, DXGI_FORMAT format)
 {
-	NVAPI_STEREO_SURFACECREATEMODE orig_mode = NVAPI_STEREO_SURFACECREATEMODE_AUTO;
 	HRESULT hr;
-
-	if (stereo)
-		desc.Width *= 2;
 
 	if (msaa) {
 		// Resolving MSAA requires these flags:
@@ -523,7 +518,6 @@ HRESULT FrameAnalysisContext::CreateStagingResource(ID3D11Texture2D **resource,
 
 	desc.MiscFlags &= ~D3D11_RESOURCE_MISC_GENERATE_MIPS;
 
-	// Must resolve MSAA surfaces before the reverse stereo blit:
 	desc.SampleDesc.Count = 1;
 	desc.SampleDesc.Quality = 0;
 
@@ -532,7 +526,6 @@ HRESULT FrameAnalysisContext::CreateStagingResource(ID3D11Texture2D **resource,
 
 	LockResourceCreationMode();
 
-	(void)orig_mode;
 
 	hr = GetHackerDevice()->GetPassThroughOrigDevice1()->CreateTexture2D(&desc, NULL, resource);
 
@@ -553,7 +546,7 @@ HRESULT FrameAnalysisContext::ResolveMSAA(ID3D11Texture2D *src,
 	if (srcDesc->SampleDesc.Count <= 1)
 		return S_OK;
 
-	hr = CreateStagingResource(&resolved, *srcDesc, false, true, format);
+	hr = CreateStagingResource(&resolved, *srcDesc, true, format);
 	if (FAILED(hr)) {
 		FALogErr("ResolveMSAA failed to create intermediate texture: 0x%x\n", hr);
 		return hr;
@@ -570,7 +563,7 @@ HRESULT FrameAnalysisContext::ResolveMSAA(ID3D11Texture2D *src,
 
 	for (item = 0; item < srcDesc->ArraySize; item++) {
 		for (level = 0; level < srcDesc->MipLevels; level++) {
-			index = D3D11CalcSubresource(level, item, max(srcDesc->MipLevels, 1));
+			index = D3D11CalcSubresource(level, item, std::max(srcDesc->MipLevels, 1u));
 			GetDumpingContext()->ResolveSubresource(resolved, index, src, index, fmt);
 		}
 	}
@@ -592,7 +585,7 @@ HRESULT FrameAnalysisContext::StageResource(ID3D11Texture2D *src,
 
 	*dst = NULL;
 
-	hr = CreateStagingResource(&staging, *srcDesc, false, false, format);
+	hr = CreateStagingResource(&staging, *srcDesc, false, format);
 	if (FAILED(hr)) {
 		FALogErr("StageResource failed to create intermediate texture: 0x%x\n", hr);
 		return hr;
@@ -616,60 +609,6 @@ err_release:
 	if (staging)
 		staging->Release();
 	return hr;
-}
-
-void FrameAnalysisContext::DumpStereoResource(ID3D11Texture2D *resource, wchar_t *filename, DXGI_FORMAT format)
-{
-	ID3D11Texture2D *stereoResource = NULL;
-	ID3D11Texture2D *tmpResource = NULL;
-	ID3D11Texture2D *src = resource;
-	D3D11_TEXTURE2D_DESC srcDesc;
-	D3D11_BOX srcBox;
-	HRESULT hr;
-	UINT item, level, index, width, height;
-
-	resource->GetDesc(&srcDesc);
-
-	hr = CreateStagingResource(&stereoResource, srcDesc, true, false, format);
-	if (FAILED(hr)) {
-		FALogErr("DumpStereoResource failed to create stereo texture: 0x%x\n", hr);
-		return;
-	}
-
-	if ((srcDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL) ||
-	    (srcDesc.SampleDesc.Count > 1)) {
-		hr = StageResource(src, &srcDesc, &tmpResource, format);
-		if (FAILED(hr))
-			goto out;
-		src = tmpResource;
-	}
-
-	// Set the source box as per the nvapi documentation:
-	srcBox.left = 0;
-	srcBox.top = 0;
-	srcBox.front = 0;
-	srcBox.right = width = srcDesc.Width;
-	srcBox.bottom = height = srcDesc.Height;
-	srcBox.back = 1;
-
-	// Perform the reverse stereo blit on all sub-resources and mip-maps:
-	for (item = 0; item < srcDesc.ArraySize; item++) {
-		for (level = 0; level < srcDesc.MipLevels; level++) {
-			index = D3D11CalcSubresource(level, item, max(srcDesc.MipLevels, 1));
-			srcBox.right = width >> level;
-			srcBox.bottom = height >> level;
-			GetPassThroughOrigContext1()->CopySubresourceRegion(stereoResource, index, 0, 0, 0,
-					src, index, &srcBox);
-		}
-	}
-
-	Dump2DResource(stereoResource, filename, true, &srcDesc, format);
-
-	if (tmpResource)
-		tmpResource->Release();
-
-out:
-	stereoResource->Release();
 }
 
 static void copy_until_extension(wchar_t *txt_filename, const wchar_t *bin_filename, size_t size, wchar_t **pos, size_t *rem)
@@ -876,7 +815,7 @@ static void dump_vb_unknown_layout(FILE *fd, D3D11_MAPPED_SUBRESOURCE *map,
 	start = offset / stride + first;
 	end = size / stride;
 	if (count)
-		end = min(end, start + count);
+		end = std::min(end, start + count);
 
 	for (vertex = start; vertex < end; vertex++) {
 		fprintf(fd, "\n");
@@ -1216,7 +1155,7 @@ static void dump_vb_known_layout(FILE *fd, D3D11_MAPPED_SUBRESOURCE *map,
 	start = offset / stride + first;
 	end = size / stride;
 	if (count)
-		end = min(end, start + count);
+		end = std::min(end, start + count);
 
 	for (vertex = start; vertex < end; vertex++) {
 		fprintf(fd, "\n");
@@ -1240,7 +1179,7 @@ static void dump_vb_instance_data(FILE *fd, D3D11_MAPPED_SUBRESOURCE *map,
 	start = offset / stride + first;
 	end = size / stride;
 	if (count)
-		end = min(end, start + count);
+		end = std::min(end, start + count);
 
 	for (instance = start; instance < end; instance++) {
 		fprintf(fd, "\n");
@@ -1393,7 +1332,7 @@ void FrameAnalysisContext::DumpIBTxt(wchar_t *filename, D3D11_MAPPED_SUBRESOURCE
 		start = offset / 2 + first;
 		end = size / 2;
 		if (count)
-			end = min(end, start + count);
+			end = std::min(end, start + count);
 
 		for (i = start; i < end; i++) {
 			if ((i-start) % grouping == 0)
@@ -1410,7 +1349,7 @@ void FrameAnalysisContext::DumpIBTxt(wchar_t *filename, D3D11_MAPPED_SUBRESOURCE
 		start = offset / 4 + first;
 		end = size / 4;
 		if (count)
-			end = min(end, start + count);
+			end = std::min(end, start + count);
 
 		for (i = start; i < end; i++) {
 			if ((i-start) % grouping == 0)
@@ -1450,7 +1389,7 @@ void FrameAnalysisContext::DumpDesc(DescType *desc, const wchar_t *filename)
 }
 
 bool FrameAnalysisContext::DeferDump2DResource(ID3D11Texture2D *staging,
-		wchar_t *filename, bool stereo, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format)
+		wchar_t *filename, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format)
 {
 	if (!(analyse_options & FrameAnalysisOptions::DEFRD_CTX_DELAY))
 		return false;
@@ -1464,7 +1403,7 @@ bool FrameAnalysisContext::DeferDump2DResource(ID3D11Texture2D *staging,
 	}
 
 	FALogInfo("Deferring Texture2D dump: %S\n", filename);
-	deferred_tex2d->emplace_back(analyse_options, staging, filename, stereo, orig_desc, format);
+	deferred_tex2d->emplace_back(analyse_options, staging, filename, orig_desc, format);
 
 	return true;
 }
@@ -1540,7 +1479,7 @@ void FrameAnalysisContext::dump_deferred_resources(ID3D11CommandList *command_li
 
 			this->analyse_options = i.analyse_options;
 			Dump2DResourceImmediateCtx(i.staging.Get(), i.filename,
-					i.stereo, &i.orig_desc, i.format);
+					&i.orig_desc, i.format);
 		}
 	}
 
@@ -1598,20 +1537,20 @@ void FrameAnalysisContext::determine_vb_count(UINT *count, ID3D11Buffer *staged_
 		ib_start = ib_off_for_vb / 2 + call_info->FirstIndex;
 		ib_end = ib_desc.ByteWidth / 2;
 		if (call_info->IndexCount)
-			ib_end = min(ib_end, ib_start + call_info->IndexCount);
+			ib_end = std::min(ib_end, ib_start + call_info->IndexCount);
 
 		for (i = ib_start; i < ib_end; i++)
-			max_vertex = max(max_vertex, buf16[i]);
+			max_vertex = std::max(max_vertex, (UINT)buf16[i]);
 		*count = max_vertex + 1;
 		break;
 	case DXGI_FORMAT_R32_UINT:
 		ib_start = ib_off_for_vb / 4 + call_info->FirstIndex;
 		ib_end = ib_desc.ByteWidth / 4;
 		if (call_info->IndexCount)
-			ib_end = min(ib_end, ib_start + call_info->IndexCount);
+			ib_end = std::min(ib_end, ib_start + call_info->IndexCount);
 
 		for (i = ib_start; i < ib_end; i++)
-			max_vertex = max(max_vertex, buf32[i]);
+			max_vertex = std::max(max_vertex, buf32[i]);
 		*count = max_vertex + 1;
 		break;
 	}
@@ -1784,10 +1723,8 @@ void FrameAnalysisContext::DumpResource(ID3D11Resource *resource, wchar_t *filen
 			break;
 		case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
 			if (analyse_options & FrameAnalysisOptions::FMT_2D_MASK) {
-				if (false)   /* STEREO removed: the fork's FrameAnalysisOptions has MONO and STEREO_MASK but no STEREO bit */
-					DumpStereoResource((ID3D11Texture2D*)resource, filename, format);
 				if (analyse_options & FrameAnalysisOptions::MONO)
-					Dump2DResource((ID3D11Texture2D*)resource, filename, false, NULL, format);
+					Dump2DResource((ID3D11Texture2D*)resource, filename, NULL, format);
 			} else
 				FALogInfo("Skipped dumping Texture2D (No Texture2D formats enabled): %S\n", filename);
 			break;
@@ -1830,7 +1767,7 @@ void FrameAnalysisContext::get_deduped_dir(wchar_t *path, size_t size)
 }
 
 HRESULT FrameAnalysisContext::FrameAnalysisFilename(wchar_t *filename, size_t size, bool compute,
-		wchar_t *reg, char shader_type, int idx, ID3D11Resource *handle)
+		const wchar_t *reg, char shader_type, int idx, ID3D11Resource *handle)
 {
 	struct ResourceHashInfo *info;
 	uint32_t hash, orig_hash;
@@ -2578,7 +2515,7 @@ void FrameAnalysisContext::update_per_draw_analyse_options()
 	oneshot_valid = false;
 }
 
-void FrameAnalysisContext::update_stereo_dumping_mode()
+void FrameAnalysisContext::force_mono()
 {
 	analyse_options &= (FrameAnalysisOptions)~FrameAnalysisOptions::STEREO_MASK;
 	analyse_options |= FrameAnalysisOptions::MONO;
@@ -2586,7 +2523,7 @@ void FrameAnalysisContext::update_stereo_dumping_mode()
 
 void FrameAnalysisContext::set_default_dump_formats(bool draw)
 {
-	// Textures: default to .jps when possible, .bin otherwise:
+	// Textures: default to .jpg when possible, .dds otherwise:
 	if (!(analyse_options & FrameAnalysisOptions::FMT_2D_MASK))
 		analyse_options |= FrameAnalysisOptions::FMT_2D_AUTO;
 
@@ -2603,8 +2540,6 @@ void FrameAnalysisContext::set_default_dump_formats(bool draw)
 
 void FrameAnalysisContext::FrameAnalysisAfterDraw(bool compute, DrawCallInfo *call_info)
 {
-	NvAPI_Status nvret;
-
 	update_per_draw_analyse_options();
 
 	if (!(analyse_options & FrameAnalysisOptions::DEFRD_CTX_MASK) &&
@@ -2613,18 +2548,8 @@ void FrameAnalysisContext::FrameAnalysisAfterDraw(bool compute, DrawCallInfo *ca
 		return;
 	}
 
-	update_stereo_dumping_mode();
+	force_mono();
 	set_default_dump_formats(true);
-
-	if ((analyse_options & FrameAnalysisOptions::FMT_2D_MASK) &&
-	    (false)   /* STEREO removed: the fork's FrameAnalysisOptions has MONO and STEREO_MASK but no STEREO bit */ &&
-	    (GetDumpingContext()->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)) {
-		nvret = NVAPI_OK;
-		if (nvret != NVAPI_OK) {
-			FALogErr("DumpStereoResource failed to enable reverse stereo blit\n");
-			// Continue anyway, we should still be able to dump in 2D...
-		}
-	}
 
 	EnterCriticalSectionPretty(&G->mCriticalSection);
 
@@ -2650,17 +2575,11 @@ void FrameAnalysisContext::FrameAnalysisAfterDraw(bool compute, DrawCallInfo *ca
 
 	LeaveCriticalSection(&G->mCriticalSection);
 
-	if ((analyse_options & FrameAnalysisOptions::FMT_2D_MASK) &&
-	    (false)   /* STEREO removed: the fork's FrameAnalysisOptions has MONO and STEREO_MASK but no STEREO bit */ &&
-	    (GetDumpingContext()->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)) {
-		;   // STEREO REMOVED: reverse-stereo-blit disable, see the matching enable above
-	}
-
 	draw_call++;
 }
 
 void FrameAnalysisContext::_FrameAnalysisAfterUpdate(ID3D11Resource *resource,
-		FrameAnalysisOptions type_mask, wchar_t *type)
+		FrameAnalysisOptions type_mask, const wchar_t *type)
 {
 	wchar_t filename[MAX_PATH];
 	HRESULT hr;
@@ -2677,7 +2596,6 @@ void FrameAnalysisContext::_FrameAnalysisAfterUpdate(ID3D11Resource *resource,
 		return;
 	}
 
-	// Don't bother trying to dump as stereo - Map/Unmap/Update are inherently mono
 	analyse_options &= (FrameAnalysisOptions)~FrameAnalysisOptions::STEREO_MASK;
 	analyse_options |= FrameAnalysisOptions::MONO;
 
@@ -2709,7 +2627,6 @@ void FrameAnalysisContext::FrameAnalysisDump(ID3D11Resource *resource, FrameAnal
 		const wchar_t *target, DXGI_FORMAT format, UINT stride, UINT offset)
 {
 	wchar_t filename[MAX_PATH];
-	NvAPI_Status nvret;
 	HRESULT hr;
 
 	analyse_options = options;
@@ -2719,17 +2636,8 @@ void FrameAnalysisContext::FrameAnalysisDump(ID3D11Resource *resource, FrameAnal
 		analyse_options |= FrameAnalysisOptions::DEFRD_CTX_DELAY;
 	}
 
-	update_stereo_dumping_mode();
+	force_mono();
 	set_default_dump_formats(false);
-
-	if ((false)   /* STEREO removed: the fork's FrameAnalysisOptions has MONO and STEREO_MASK but no STEREO bit */ &&
-	    (GetDumpingContext()->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)) {
-		nvret = NVAPI_OK;
-		if (nvret != NVAPI_OK) {
-			FALogErr("FrameAnalyisDump failed to enable reverse stereo blit\n");
-			// Continue anyway, we should still be able to dump in 2D...
-		}
-	}
 
 	EnterCriticalSectionPretty(&G->mCriticalSection);
 
@@ -2741,11 +2649,6 @@ void FrameAnalysisContext::FrameAnalysisDump(ID3D11Resource *resource, FrameAnal
 		DumpResource(resource, filename, analyse_options, -1, format, stride, offset);
 
 	LeaveCriticalSection(&G->mCriticalSection);
-
-	if ((false)   /* STEREO removed: the fork's FrameAnalysisOptions has MONO and STEREO_MASK but no STEREO bit */ &&
-	    (GetDumpingContext()->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)) {
-		;   // STEREO REMOVED: reverse-stereo-blit disable, see the matching enable above
-	}
 
 	non_draw_call_dump_counter++;
 }

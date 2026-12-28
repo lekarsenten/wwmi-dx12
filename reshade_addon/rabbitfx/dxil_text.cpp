@@ -10,9 +10,7 @@ namespace DxilText {
 namespace {
 
 HMODULE g_dxc = nullptr;
-HMODULE g_dxil = nullptr;
 DxcCreateInstanceProc g_dxc_create = nullptr;
-DxcCreateInstanceProc g_dxil_create = nullptr;
 bool g_init_tried = false;
 bool g_init_ok = false;
 std::string g_init_why;
@@ -176,16 +174,13 @@ bool Init(const wchar_t* dll_dir, std::string& why)
     g_init_tried = true;
     const std::wstring dir = dll_dir ? dll_dir : L".";
     g_dxc = LoadLibraryExW((dir + L"\\dxcompiler.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    g_dxil = LoadLibraryExW((dir + L"\\dxil.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!g_dxc || !g_dxil) {
-        g_init_why = std::string(!g_dxc ? "dxcompiler.dll" : "dxil.dll") + " did not load (error " +
-            std::to_string(GetLastError()) + ")";
+    if (!g_dxc) {
+        g_init_why = "dxcompiler.dll did not load (error " + std::to_string(GetLastError()) + ")";
         why = g_init_why;
         return false;
     }
     g_dxc_create = (DxcCreateInstanceProc)GetProcAddress(g_dxc, "DxcCreateInstance");
-    g_dxil_create = (DxcCreateInstanceProc)GetProcAddress(g_dxil, "DxcCreateInstance");
-    if (!g_dxc_create || !g_dxil_create) {
+    if (!g_dxc_create) {
         g_init_why = "DxcCreateInstance export missing";
         why = g_init_why;
         return false;
@@ -196,15 +191,14 @@ bool Init(const wchar_t* dll_dir, std::string& why)
     return true;
 }
 
-bool Factories(DxcCreateInstanceProc& dxc, DxcCreateInstanceProc& dxil, std::string& why)
+bool Factory(DxcCreateInstanceProc& create, std::string& why)
 {
     std::lock_guard<std::mutex> l(g_init_mtx);
     if (!g_init_ok) {
         why = "not initialised: " + g_init_why;
         return false;
     }
-    dxc = g_dxc_create;
-    dxil = g_dxil_create;
+    create = g_dxc_create;
     return true;
 }
 

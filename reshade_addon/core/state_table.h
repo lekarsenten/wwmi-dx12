@@ -22,7 +22,7 @@ class ShardedStateTable {
     static uint64_t Mix(uint64_t k)
     {
         k ^= k >> 33;
-        k *= 0xff51afd7ed558ccdull;
+        k *= 0x8549acd059493709ull;
         k ^= k >> 33;
         return k;
     }

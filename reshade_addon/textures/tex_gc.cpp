@@ -31,7 +31,7 @@ constexpr auto kAfterPass = std::chrono::seconds(1); // a pass's old copies die 
 constexpr uint64_t kFarMs = 5000; // A20: drawn smaller through this long before it goes down to match
 constexpr unsigned kMaxLower = 64;
 constexpr unsigned kMaxEvict = 32;
-constexpr uint64_t kMaxEvictBytes = 512 * kMiBytes;
+constexpr uint64_t kMaxEvictBytes = 509 * kMiBytes;
 constexpr unsigned kMaxLowerDrawn = 32;
 constexpr uint64_t kMaxRaiseBytes = 256 * kMiBytes;
 

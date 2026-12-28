@@ -4,3 +4,12 @@
 [submodule "reshade_addon/sdk"]
 	path = reshade_addon/sdk
 	url = https://github.com/crosire/reshade
+[submodule "third_party/DirectXTK"]
+	path = third_party/DirectXTK
+	url = https://github.com/microsoft/DirectXTK
+[submodule "third_party/DirectXTex"]
+	path = third_party/DirectXTex
+	url = https://github.com/microsoft/DirectXTex
+[submodule "third_party/pcre2"]
+	path = third_party/pcre2
+	url = https://github.com/PCRE2Project/pcre2

@@ -3,9 +3,11 @@
 // game's bindings saved before the mod's geometry goes in their place, and the bone roots of the bound layout.
 #include "../addon_common.h"
 #include "../mods/layout_registry.h" // LayoutRegistry::BoneRoots
+#include "../mods/character_recognition.h" // InSkinBand
 #include "../mods/component_table.h" // MergedComp
 #include "../mods/game_cb_reader.h"
 #include "../hooks/command_list_registry.h"
+#include "../hooks/pipeline_registry.h" // Skinned
 
 struct DrawArgs {
     reshade::api::command_list* cmd_list;
@@ -89,6 +91,13 @@ struct DrawMesh {
     uint32_t DrawnHash(const DrawArgs& da); // widening IbHash::Lookup over first_index + index_count; 0 = pending
     uint32_t HashTo(uint32_t index_end) const; // IbHash::Lookup over a component's declared extent; after Bound
 };
+
+// A character's mesh or one skinned like it: its pipeline takes bone indices, or its vertex buffer lies in the
+// characters' pool.
+inline bool SkinnedDraw(const CmdState& st)
+{
+    return g_pipelines.Skinned(st.gfx_pso) || g_recognition.InSkinBand(st.vb[0].va);
+}
 
 // The per-object CB (vs-cb2) the game bound at this draw.
 inline RootCbvBind ObjectCbOf(reshade::api::command_list* cl)

@@ -4,7 +4,7 @@
 #include <string>
 
 // Their global (port_globals.cpp), assigned in AddonInit.
-extern HINSTANCE migoto_handle;
+extern HMODULE migoto_handle;
 
 namespace MigotoPort {
 void SetIniRoot(const wchar_t* dir);

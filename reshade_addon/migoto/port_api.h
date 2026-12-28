@@ -360,7 +360,7 @@ struct DeferredTexture {
     std::wstring filename;
     unsigned bind_flags;
     unsigned misc_flags;
-    bool force_srgb;
+    unsigned dds_flags; // DirectX::DDS_LOADER_FLAGS: the ini's color_space
     unsigned maxsize = 0; // the loader's: mips larger than this are skipped; 0 = all
 };
 // The first time a draw's slot asks for a .dds [Resource] not yet loaded, `sink` is offered it, on the drawing thread
@@ -372,6 +372,8 @@ bool PublishDeferredTexture(const wchar_t* fq_name, ID3D11Resource* res);
 void DeferredTextureFailed(const wchar_t* fq_name, unsigned gen);
 // This thread's section run bound a slot to a texture still loading in the background, whatever its namespace: its
 // null is "not yet". Cleared as a section run starts.
+// Their engine holds a list's ps-tN and cb binds back until its next draw: this sends them to our context now.
+void SendHeldBinds();
 void ClearBoundLoading();
 bool BoundLoading();
 // Every .dds [Resource*] of this namespace that holds a loaded 2D texture: how to load it again, and it (a reference

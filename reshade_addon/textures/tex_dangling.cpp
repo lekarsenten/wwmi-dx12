@@ -23,7 +23,7 @@ ClearedRes& ClearedSlot(const ID3D12Resource* res)
 
 uint32_t TexDangling::BucketOf(const ID3D12Resource* res)
 {
-    const uint64_t a = reinterpret_cast<uint64_t>(res) * 0x9E3779B97F4A7C15ull;
+    const uint64_t a = reinterpret_cast<uint64_t>(res) * 0x656403644CBAB2FDull;
     return (uint32_t)(a >> 48) & (kBuckets - 1);
 }
 
@@ -79,7 +79,7 @@ void TexDangling::Check(
         Death d;
         if (Cleared(res, deaths_[BucketOf(res)].load(std::memory_order_acquire), &d)) continue;
         {
-            const uint64_t key = (heap * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)slot << 20) ^ reinterpret_cast<uint64_t>(res);
+            const uint64_t key = (heap * 0xE01D3BA43316C325ull) ^ ((uint64_t)slot << 20) ^ reinterpret_cast<uint64_t>(res);
             std::lock_guard l(mutex_);
             if (!logged_.insert(key).second) continue;
         }

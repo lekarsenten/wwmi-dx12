@@ -46,8 +46,8 @@ constexpr uint32_t kCacheMagic = 0x43584652; // "RFXC"
 // The store holds every patch of a PS.
 uint64_t PsKey(uint64_t ps_hash, bool decensor, bool inject, const std::vector<RfxDxilCut>& cuts, bool matcap)
 {
-    return ps_hash ^ (decensor ? 0x9E3779B97F4A7C15ull : 0) ^ (inject ? 0 : 0xC2B2AE3D27D4EB4Full) ^
-        (cuts.empty() ? 0 : Fnv1a64(cuts.data(), cuts.size() * sizeof(RfxDxilCut))) ^ (matcap ? 0x165667B19E3779F9ull : 0);
+    return ps_hash ^ (decensor ? 0xB4B7B5181A59BA2Bull : 0) ^ (inject ? 0 : 0x81AD02C1C5E66BDDull) ^
+        (cuts.empty() ? 0 : Fnv1a64(cuts.data(), cuts.size() * sizeof(RfxDxilCut))) ^ (matcap ? 0xD4E1C726DE91B7DDull : 0);
 }
 
 std::wstring CachePath(uint64_t ps_key)

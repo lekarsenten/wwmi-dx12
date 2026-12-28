@@ -223,8 +223,8 @@ output is `build_addon\wwmi_dx12.addon64`.
 
 `msbuild package.proj` builds the same and packs the release zip into `build_addon\release\`.
 
-Decensor and RabbitFX also need `dxcompiler.dll` and `dxil.dll` at run time, in `<Win64>\wwmi_dx12\dxc\`:
-copy them there from `third_party\dxc\bin\x64` (a
+Decensor and RabbitFX also need `dxcompiler.dll` (1.8.2502 or newer) at run time, in `<Win64>\wwmi_dx12\dxc\`:
+copy it there from `third_party\dxc\bin\x64` (a
 [DirectXShaderCompiler release](https://github.com/microsoft/DirectXShaderCompiler/releases), unmodified).
 
 ## Resources

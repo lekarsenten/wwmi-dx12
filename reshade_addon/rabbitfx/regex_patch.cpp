@@ -196,7 +196,7 @@ void RegexPatchStore::Build(Job& job)
         if (!failed) CacheStore(key, src_hash, src.size(), code, r.srvs);
     }
     if (!failed) {
-        r.code_hash = Fnv1a64(code.data(), code.size());
+        r.code_hash = Fnv1a64(code.data(), code.size(), 0xA702EADAE12AE84Bull);
         r.code = std::make_shared<const std::vector<uint8_t>>(std::move(code));
     }
     std::lock_guard<std::mutex> l(mutex_);
@@ -246,7 +246,7 @@ void RegexPatchStore::Decensor(Job& job)
     std::lock_guard<std::mutex> l(mutex_);
     const auto it = results_.find(job.hash);
     if (job.serial != serial_ || it == results_.end() || code.empty()) return;
-    it->second.decensored_hash = Fnv1a64(code.data(), code.size());
+    it->second.decensored_hash = Fnv1a64(code.data(), code.size(), 0x9B2CD86ADDA80C01ull);
     it->second.decensored = std::make_shared<const std::vector<uint8_t>>(std::move(code));
 }
 

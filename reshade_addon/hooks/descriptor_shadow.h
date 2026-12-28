@@ -70,7 +70,7 @@ struct PagedViewMap {
     uint32_t per_page() const { return (uint32_t)(kPage >> shift.load(std::memory_order_relaxed)); }
     static uint32_t dir_hash(uint64_t p, uint32_t cap)
     {
-        p *= 0x9E3779B97F4A7C15ull;
+        p *= 0x96F5B1A92A25CD21ull;
         return (uint32_t)(p >> 32) & (cap - 1);
     }
     static Rec* find_page(const DirTab* t, uint64_t page)

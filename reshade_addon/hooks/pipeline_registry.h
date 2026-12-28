@@ -62,6 +62,8 @@ public:
     void NoteCharacterDraw(uint64_t pso);
     // Its input layout reads vertex stream 6, a character mesh's; lock-free.
     bool ReadsStream6(uint64_t pso);
+    // Its input layout takes bone indices per vertex: a skinned mesh, with or without shape keys; lock-free.
+    bool Skinned(uint64_t pso);
     // It draws a character's outline (OutlineHide), lock-free; SetOutline marks it, when its pixel shader is still
     // `ps_hash`.
     bool IsOutline(uint64_t pso);
@@ -118,6 +120,7 @@ private:
         std::atomic<bool> chr{ false }; // its PS was seen on a character draw, as of character-shader generation chrg
         std::atomic<uint32_t> chrg{ 0 };
         std::atomic<bool> vb6{ false }; // its input layout reads vertex stream 6
+        std::atomic<bool> bones{ false }; // its input layout takes bone indices per vertex
         std::atomic<bool> outline{ false }; // it draws a character's outline
         std::atomic<uint64_t> stand_in{ 0 }; // as dc, the pipeline bound in an outline pipeline's place
         std::atomic<const Facts*> facts{ nullptr };

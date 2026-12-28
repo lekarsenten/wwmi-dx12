@@ -219,10 +219,7 @@ void SkCapSnap(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, const char* nam
     UINT64 src_size = 0;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
     if (is_buffer) {
-        if (wr->gpu_va) { // a WINDOW into a bigger game allocation
-            const UINT64 base = src->GetGPUVirtualAddress();
-            if (wr->gpu_va >= base) off = wr->gpu_va - base;
-        }
+        off = wr->WindowOffset();
         if (off >= sd.Width) {
             skip("window offset past the end of the resource");
             return;

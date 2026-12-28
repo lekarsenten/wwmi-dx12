@@ -169,11 +169,11 @@ ID3D12PipelineState* PsoVariantCache::Blend(reshade::api::device* dev, uint64_t 
 {
     if (!dev || !src_pso || blend_mode.empty()) return nullptr;
     const bool dbg = g_rfx_toggles.blend_debug_zero;
-    uint64_t bkey = Fnv1a64(blend_mode.data(), blend_mode.size(), dbg ? 0xD000000000000001ULL : kFnv64Basis);
-    bkey = (bkey ^ 0x5bd1e995u) * kFnv64Prime;
+    uint64_t bkey = Fnv1a64(blend_mode.data(), blend_mode.size(), dbg ? 0xD000000000000001ULL : 0x3EAC87915E79EA08ULL);
+    bkey = (bkey ^ 0x5EB2323220E4C7AEULL) * kFnv64Prime;
     bkey = Fnv1a64(alpha_mode.data(), alpha_mode.size(), bkey);
     const CodeBlob dps = decensor ? g_patched_ps.Decensored(src_pso) : nullptr;
-    uint64_t key = src_pso ^ (bkey * 2654435761ULL) ^ (dps ? 0x9E3779B97F4A7C15ULL : 0);
+    uint64_t key = src_pso ^ (bkey * 0xD5F5DEA56552529FULL) ^ (dps ? 0x8EA249B82168F97CULL : 0);
     {
         std::lock_guard l(blend_mutex_);
         auto it = blend_.find(key);
@@ -258,7 +258,7 @@ ID3D12PipelineState* PsoVariantCache::InputLayout(reshade::api::device* dev, uin
 {
     if (!dev || !src_pso || !elements || !count) return nullptr;
     matcap = matcap && rfx;
-    uint64_t lkey = kFnv64Basis;
+    uint64_t lkey = 0xA7E8600B1940C8CEULL;
     for (uint32_t i = 0; i < count; ++i) {
         const D3D11_INPUT_ELEMENT_DESC& e = elements[i];
         if (e.SemanticName) lkey = Fnv1a64(e.SemanticName, strlen(e.SemanticName), lkey);
@@ -270,11 +270,11 @@ ID3D12PipelineState* PsoVariantCache::InputLayout(reshade::api::device* dev, uin
                              : nullptr;
     if (rfx && !dps) return nullptr;
     const uint64_t salt = (!dps ? 0
-                              : !rfx   ? 0x9E3779B97F4A7C15ULL
-                              : decensor ? 0xD6E8FEB86659FD93ULL
-                                         : 0xC2B2AE3D27D4EB4FULL) ^
-        (matcap ? 0x165667B19E3779F9ULL : 0);
-    const uint64_t key = src_pso ^ (lkey * 2654435761ULL) ^ salt;
+                              : !rfx   ? 0xACEC02F1D47A1869ULL
+                              : decensor ? 0xAFA6A8CF900835C5ULL
+                                         : 0x15B9C7DF6026E0C3ULL) ^
+        (matcap ? 0xCA51424A21F8FAEDULL : 0);
+    const uint64_t key = src_pso ^ (lkey * 0x55BB087DB83563A5ULL) ^ salt;
     {
         std::lock_guard l(layout_mutex_);
         if (auto it = layout_.find(key); it != layout_.end()) return it->second.pso;
@@ -579,8 +579,8 @@ void PsoVariantCache::BuildMod(ModJob& job)
 ID3D12PipelineState* PsoVariantCache::ModShaders(device* dev, uint64_t src_pso, const MigotoPort::ModPipeline& mp)
 {
     if (!dev || !src_pso || !mp.root_signature || (!mp.code[0] && !mp.ps_source && !mp.game_shaders)) return nullptr;
-    uint64_t key = src_pso ^ (mp.key * 0x9E3779B97F4A7C15ULL);
-    if (mp.ps_source) key ^= (uint64_t)g_game_vs_draws.GetProbe() * 0xD6E8FEB86659FD93ULL;
+    uint64_t key = src_pso ^ (mp.key * 0x48E92569B9C5A133ULL);
+    if (mp.ps_source) key ^= (uint64_t)g_game_vs_draws.GetProbe() * 0x71F967EDB068AC33ULL;
     const bool by_worker = mp.ps_source || mp.game_shaders;
     uint64_t ticket = 0;
     {

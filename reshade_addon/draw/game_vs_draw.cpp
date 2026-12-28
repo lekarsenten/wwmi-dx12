@@ -353,7 +353,7 @@ std::shared_ptr<const std::vector<uint8_t>> GameVsDraws::Pixel(const wchar_t* pa
     const Probe probe = GetProbe();
     std::vector<DxilElement> game;
     const bool game_ok = DxilShaderOutputs(game_vs, game_vs_size, game);
-    uint64_t key = Fnv1a64(path, wcslen(path) * sizeof(wchar_t));
+    uint64_t key = Fnv1a64(path, wcslen(path) * sizeof(wchar_t), 0xA2C2B0A1E80795A8ull);
     key = Fnv1a64(&content, sizeof content, key);
     key = Fnv1a64(&game_ok, sizeof game_ok, key);
     key = Fnv1a64(&probe, sizeof probe, key);

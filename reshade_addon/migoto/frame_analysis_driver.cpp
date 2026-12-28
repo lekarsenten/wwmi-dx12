@@ -3,13 +3,13 @@
 //
 //  The ported engine (frame_analysis_engine.cpp, from their FrameAnalysis.cpp) decides everything:
 //  which slots to dump, how to name files, how to dedupe, what a draw call means. This only does what
-//  their Hunting.cpp / HackerDXGI.cpp plumbing did -- own an instance, arm it, stop it at the frame
+//  their Hunting.cpp / HackerSwapChain.cpp plumbing did -- own an instance, arm it, stop it at the frame
 //  boundary, and call FrameAnalysisAfterDraw once per draw.
 //
 //  BOTH halves are PORTED, not invented:
 //
 //    arm  -- Hunting.cpp AnalyseFrame                     :1221-1270
-//    stop -- HackerDXGI.cpp HackerSwapChain::RunFrameActions :214-228
+//    stop -- HackerSwapChain::RunFrameActions
 //
 //  Their ordering is load-bearing. The stop check runs at the TOP of Present; arming happens later,
 //  from input dispatch. So an arm during frame N is stopped at the Present of frame N+1 -- exactly one
@@ -102,7 +102,7 @@ void CopyAddonLogIntoCapture()
     if (err) logger::write("FRAMEANALYSIS: could not copy the addon log into the capture (err %u)", err);
 }
 
-// PORTED from HackerDXGI.cpp RunFrameActions :214-228.
+// PORTED from HackerSwapChain.cpp RunFrameActions.
 void AnalyseFrameStopAtBoundary()
 {
     if (!G->analyse_frame) return;
@@ -281,8 +281,7 @@ void FrameAnalysisNote(const char* line)
     DumpStage("Note: wait g_fa_mtx");
     std::lock_guard<std::recursive_mutex> l(g_fa_mtx);
     DumpStage("Note: log");
-    // Their FrameAnalysisLog is declared with a non-const format; the text is ours and constant.
-    Get()->FrameAnalysisLog(const_cast<char*>("%s\n"), line);
+    Get()->FrameAnalysisLog("%s\n", line);
 }
 
 void FrameAnalysisFrameEnd()
@@ -290,7 +289,7 @@ void FrameAnalysisFrameEnd()
     if (G->analyse_frame) DumpStage("FrameEnd: wait g_fa_mtx");
     std::lock_guard<std::recursive_mutex> l(g_fa_mtx);
 
-    // THEIR stop check, FIRST -- HackerDXGI.cpp RunFrameActions :214.
+    // THEIR stop check, FIRST -- HackerSwapChain.cpp RunFrameActions.
     AnalyseFrameStopAtBoundary();
 
     if (g_arm_req) {

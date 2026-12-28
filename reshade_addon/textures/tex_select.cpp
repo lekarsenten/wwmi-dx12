@@ -145,7 +145,7 @@ int TexSelector::SelectIdxNs(uint32_t hash, const wchar_t* ns, uint64_t ns_hash,
     thread_local std::vector<Sel> t_sel;
     if (t_sel.empty()) t_sel.resize(1024);
     const unsigned load_gen = gens.load_gen;
-    const uint64_t key = (ns_hash ^ hash) * 0x9E3779B97F4A7C15ull;
+    const uint64_t key = (ns_hash ^ hash) * 0xBB18FA168C16B797ull;
     const unsigned inputs_gen = gens.inputs_gen;
     const unsigned tex_gen = gens.tex_gen;
     const long churn = gens.churn;

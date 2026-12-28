@@ -290,7 +290,7 @@ public:
             else
                 sel_always = true;
         } else if (dynamic_cast<PoolVariableOperation*>(ic) || dynamic_cast<CopyCommandListCommand*>(ic) ||
-            dynamic_cast<SlotRangeCopyOperation*>(ic)) {
+            dynamic_cast<SlotRangeCopyOperation*>(ic) || dynamic_cast<PoolRangeCopyOperation*>(ic)) {
             sel_always = true;
         } else if (const ResourceCopyOperation* rc = dynamic_cast<const ResourceCopyOperation*>(ic)) {
             sel_always = rc->dst.type == ResourceCopyTargetType::POOL || rc->dst.custom_resource_pool ||
@@ -539,6 +539,13 @@ void CommandObserver::CostReport(FILE* f, int frames)
 }
 
 namespace {
+// theirs: invalidate_resolved_resources. What this run resolved for `this` answers for the resource before.
+void DropResolved(CommandListState* state)
+{
+    for (unsigned i = 0; i < state->resolved_count; ++i) state->resolved_resources[i].Release();
+    state->resolved_count = 0;
+}
+
 bool ObservedCommand::RunOwn(CommandListState* state)
 {
     CommandListCommand* const ic = inner.get();
@@ -570,6 +577,7 @@ bool ObservedCommand::RunOwn(CommandListState* state)
         matches.clear();
         ++t_match_depth;
         ResourceCopyTarget* const saved_this = state->this_target;
+        DropResolved(state);
         state->this_target = &c->target;
         c->target.FindTextureOverrides(state, NULL, &matches);
         if (c->run_pre_and_post_together) {
@@ -585,6 +593,7 @@ bool ObservedCommand::RunOwn(CommandListState* state)
             for (size_t i = 0; i < matches.size(); i++)
                 RunListUnhooked(state->post ? &matches[i]->post_command_list : &matches[i]->command_list, state, true);
         }
+        DropResolved(state);
         state->this_target = saved_this;
         --t_match_depth;
         return true;
@@ -666,7 +675,10 @@ void ObservedCommand::run(CommandListState* state)
     if (!is_run || !g_command_observer.RunExplicit(inner.get(), state)) inner->run(state);
     if (held) {
         held->deferred = nullptr;
-        if (bound.assigned) *state->resource = bound.resource;
+        if (bound.assigned) {
+            DropResolved(state);
+            *state->resource = bound.resource;
+        }
         if (bound.resource) bound.resource->Release();
         if (bound.view) bound.view->Release();
     }

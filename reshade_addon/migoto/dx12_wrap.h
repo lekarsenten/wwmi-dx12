@@ -126,6 +126,13 @@ struct WrapResource {
     uint64_t queued_seq = 0;
     UploadRecord flushed;
     UploadFootprint upload_fp;
+    // Where this buffer starts in `dx12`: a game buffer is a window (gpu_va) into a bigger allocation.
+    UINT64 WindowOffset() const
+    {
+        if (!gpu_va || !dx12) return 0;
+        const D3D12_GPU_VIRTUAL_ADDRESS base = dx12->GetGPUVirtualAddress();
+        return gpu_va > base ? gpu_va - base : 0;
+    }
     virtual ~WrapResource();
 };
 

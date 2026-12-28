@@ -1,7 +1,7 @@
 // ===========================================================================
 //  port_api.cpp -- OURS. The addon side of the seam, speaking their engine's language.
 //
-//  Compiled with THEIR flags (see tools/build_migoto_lib.bat) so it can include their headers; the addon
+//  Compiled with THEIR flags (see migoto_engine.vcxproj) so it can include their headers; the addon
 //  only ever sees port_api.h, which mentions nothing of theirs.
 //
 //  Every function here is a thin call into their code. That is the point: [Present] is their

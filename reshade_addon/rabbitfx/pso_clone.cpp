@@ -13,7 +13,7 @@ PsoCloneTable g_pso_clones;
 
 CodeBlob ShaderCodePool::Pooled(const void* p, size_t n)
 {
-    const uint64_t key = Fnv1a64(p, n) ^ (uint64_t)n;
+    const uint64_t key = Fnv1a64(p, n, 0x467A9055E57615E7ull) ^ (uint64_t)n;
     std::lock_guard l(mutex_);
     auto& slot = pool_[key];
     if (CodeBlob b = slot.lock(); b && b->size() == n && memcmp(b->data(), p, n) == 0) return b;

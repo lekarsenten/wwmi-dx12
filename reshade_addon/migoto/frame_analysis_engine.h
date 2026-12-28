@@ -57,15 +57,14 @@ struct FrameAnalysisDeferredDumpTex2DArgs {
 	Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
 
 	wstring filename;
-	bool stereo;
 	D3D11_TEXTURE2D_DESC orig_desc;
 	DXGI_FORMAT format;
 
 	FrameAnalysisDeferredDumpTex2DArgs(FrameAnalysisOptions analyse_options,
 			ID3D11Texture2D *staging, wchar_t *filename,
-			bool stereo, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format) :
+			D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format) :
 		analyse_options(analyse_options), staging(staging),
-		filename(filename), stereo(stereo), orig_desc(*orig_desc), format(format)
+		filename(filename), orig_desc(*orig_desc), format(format)
 	{}
 };
 
@@ -80,9 +79,9 @@ private:
 	template <class ID3D11Shader>
 	void FrameAnalysisLogShaderHash(ID3D11Shader *shader);
 	void FrameAnalysisLogResourceHash(ID3D11Resource *resource);
-	void FrameAnalysisLogResource(int slot, char *slot_name, ID3D11Resource *resource);
+	void FrameAnalysisLogResource(int slot, const char *slot_name, ID3D11Resource *resource);
 	void FrameAnalysisLogResourceArray(UINT start, UINT len, ID3D11Resource *const *ppResources);
-	void FrameAnalysisLogView(int slot, char *slot_name, ID3D11View *view);
+	void FrameAnalysisLogView(int slot, const char *slot_name, ID3D11View *view);
 	void FrameAnalysisLogViewArray(UINT start, UINT len, ID3D11View *const *ppViews);
 	void FrameAnalysisLogMiscArray(UINT start, UINT len, void *const *array);
 	void FrameAnalysisLogAsyncQuery(ID3D11Asynchronous *async);
@@ -97,20 +96,19 @@ private:
 	ID3D11DeviceContext* GetDumpingContext();
 
 	void Dump2DResource(ID3D11Texture2D *resource, wchar_t *filename,
-			bool stereo, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format);
+			D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format);
 	bool DeferDump2DResource(ID3D11Texture2D *staging, wchar_t *filename,
-			bool stereo, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format);
+			D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format);
 	void Dump2DResourceImmediateCtx(ID3D11Texture2D *staging, wstring filename,
-			bool stereo, D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format);
+			D3D11_TEXTURE2D_DESC *orig_desc, DXGI_FORMAT format);
 
 	HRESULT ResolveMSAA(ID3D11Texture2D *src, D3D11_TEXTURE2D_DESC *srcDesc,
 			ID3D11Texture2D **resolved, DXGI_FORMAT format);
 	HRESULT StageResource(ID3D11Texture2D *src,
 			D3D11_TEXTURE2D_DESC *srcDesc, ID3D11Texture2D **dst, DXGI_FORMAT format);
 	HRESULT CreateStagingResource(ID3D11Texture2D **resource,
-		D3D11_TEXTURE2D_DESC desc, bool stereo, bool msaa, DXGI_FORMAT format);
+		D3D11_TEXTURE2D_DESC desc, bool msaa, DXGI_FORMAT format);
 
-	void DumpStereoResource(ID3D11Texture2D *resource, wchar_t *filename, DXGI_FORMAT format);
 	void DumpBufferTxt(wchar_t *filename, D3D11_MAPPED_SUBRESOURCE *map,
 			UINT size, char type, int idx, UINT stride, UINT offset);
 	void DumpVBTxt(wchar_t *filename, D3D11_MAPPED_SUBRESOURCE *map,
@@ -161,7 +159,7 @@ private:
 	void finish_deferred_resources(ID3D11CommandList *command_list);
 
 	HRESULT FrameAnalysisFilename(wchar_t *filename, size_t size, bool compute,
-			wchar_t *reg, char shader_type, int idx, ID3D11Resource *handle);
+			const wchar_t *reg, char shader_type, int idx, ID3D11Resource *handle);
 	HRESULT FrameAnalysisFilenameResource(wchar_t *filename, size_t size, const wchar_t *type,
 			ID3D11Resource *handle, bool force_filename_handle);
 	const wchar_t* dedupe_tex2d_filename(ID3D11Texture2D *resource,
@@ -194,10 +192,10 @@ private:
 	void update_per_draw_analyse_options();
 	void FrameAnalysisAfterDraw(bool compute, DrawCallInfo *call_info);
 	void _FrameAnalysisAfterUpdate(ID3D11Resource *pResource,
-			FrameAnalysisOptions type_mask, wchar_t *type);
+			FrameAnalysisOptions type_mask, const wchar_t *type);
 	void FrameAnalysisAfterUnmap(ID3D11Resource *pResource);
 	void FrameAnalysisAfterUpdate(ID3D11Resource *pResource);
-	void update_stereo_dumping_mode();
+	void force_mono();
 	void set_default_dump_formats(bool draw);
 
 	FrameAnalysisOptions analyse_options;
@@ -209,13 +207,13 @@ public:
 	~FrameAnalysisContext();
 
 	// public to allow CommandList access
-	void FrameAnalysisLog(char *fmt, ...);   // theirs: override. Our HackerContext shim has no virtuals.
-	void vFrameAnalysisLog(char *fmt, va_list ap);
+	void FrameAnalysisLog(const char *fmt, ...) override;
+	void vFrameAnalysisLog(const char *fmt, va_list ap);
 #define FrameAnalysisLogNoNL FrameAnalysisLog
 
-	void FrameAnalysisTrigger(FrameAnalysisOptions new_options);   // theirs: override. Our HackerContext shim has no virtuals.
+	void FrameAnalysisTrigger(FrameAnalysisOptions new_options) override;
 	void FrameAnalysisDump(ID3D11Resource *resource, FrameAnalysisOptions options,
-		const wchar_t *target, DXGI_FORMAT format, UINT stride, UINT offset);   // theirs: override. Our HackerContext shim has no virtuals.
+		const wchar_t *target, DXGI_FORMAT format, UINT stride, UINT offset) override;
 
 public:
 	void PortEntryAfterDraw(bool compute, DrawCallInfo *call_info)

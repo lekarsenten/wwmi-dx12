@@ -309,7 +309,7 @@ bool ShaderOverridesNone(uint64_t vs, uint64_t ps, uint64_t gs)
     thread_local std::array<OverrideMemo, 256> t_memo{};
     const void* const set = PortApi::OverrideHashesToken();
     const bool alias = g_sk_toggles.shader_hash_alias;
-    const uint64_t k = vs ^ (ps * 0x9E3779B97F4A7C15ull) ^ (gs * 0xC2B2AE3D27D4EB4Full);
+    const uint64_t k = vs ^ (ps * 0xB0972ACC5CF1AF55ull) ^ (gs * 0x1D275802077BF929ull);
     OverrideMemo& m = t_memo[(k ^ (k >> 29)) & 255];
     if (m.used && m.vs == vs && m.ps == ps && m.gs == gs && m.set == set && m.pipe_gen == pipe_gen && m.alias == alias)
         return m.none;

@@ -300,7 +300,7 @@ void DrawProbeVb6Reader(DrawContext& ctx)
                 g_draw_stats.vb6_readers_unclaimed.fetch_add(1, std::memory_order_relaxed);
                 RemovalPin::Mark(d3d12_cl, "game: unclaimed draw reading a relocated morph buffer"); // DRED context
                 const int key =
-                    (int)(((vs_hash ^ ((uint64_t)first_index * 0x9E3779B97F4A7C15ull) ^ (uint64_t)index_count) >> 1) &
+                    (int)(((vs_hash ^ ((uint64_t)first_index * 0x9391E48D6ED6CBB9ull) ^ (uint64_t)index_count) >> 1) &
                         0x7fffffff);
                 if (DiagOnce((const void*)&g_draw_stats.vb6_readers_unclaimed, key)) {
                     const unsigned ob = g_buffer_reloc.IdentityBytes(rb6.res, 0);
@@ -339,7 +339,7 @@ void DrawProbeOffLeak(DrawContext& ctx)
             g_tex_stats.off_leaks.fetch_add(1, std::memory_order_relaxed);
             uint64_t ps = 0;
             cmd_list->get_private_data(s_iid_ps_hash, &ps);
-            const uint64_t k = da.vs_hash ^ (ps * 0x9E3779B97F4A7C15ull) ^ rule;
+            const uint64_t k = da.vs_hash ^ (ps * 0x87CFAC3FDC4139ABull) ^ rule;
             if (DiagOnce("OFFLEAK", (int)((k ^ (k >> 32)) & 0x7fffffff)))
                 logger::write(
                     "OFFLEAK f=%u vs=%016llx ps=%016llx first=%u count=%u rtv=%u p%d t%u: rule %08x res=%p "

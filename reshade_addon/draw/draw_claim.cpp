@@ -305,21 +305,16 @@ std::optional<bool> ClaimDraw(DrawContext& ctx)
         const bool model_any = g_recognition.ModelHashAny();
         const bool hash_it = g_debug || g_draw_toggles.ibhash_suppress || skip_any || model_any;
         if ((hash_it || g_settings.decensor) && mc_slot < 0 && index_count >= 256) {
-            uint64_t bvb0 = 0;
-            bool vb6 = false;
-            {
-                const auto& cg = g_command_lists.Gfx(cmd_list);
-                bvb0 = cg.vb[0].va;
-                vb6 = cg.vb[6].res != nullptr;
-            }
-            const bool skinned = g_recognition.InSkinBand(bvb0) ||
-                vb6; // a character mesh: in the skin-cache band, or reading the character's stream 6
+            const CmdState& bound = g_command_lists.Gfx(cmd_list);
+            const uint64_t bvb0 = bound.vb[0].va;
+            const bool skinned = SkinnedDraw(bound);
             if (g_debug && skip_any && !skinned && DiagOnce("SKIPONLY-BAND", (int)(first_index * 31u + index_count)))
                 logger::write(
-                    "SKIPONLY-BAND vs=%016llx first=%u count=%u vb0=%llx outside the skin band %llx..%llx, no vb6 -- not hashed",
+                    "SKIPONLY-BAND vs=%016llx first=%u count=%u vb0=%llx outside the skin band %llx..%llx, no "
+                    "bone indices -- not hashed",
                     (unsigned long long)vs_hash, first_index, index_count, (unsigned long long)bvb0,
                     (unsigned long long)g_recognition.SkinBandLo(), (unsigned long long)g_recognition.SkinBandHi());
-            const uint64_t draw_pso = g_command_lists.Gfx(cmd_list).gfx_pso;
+            const uint64_t draw_pso = bound.gfx_pso;
             if (g_settings.decensor && (g_recognition.InSkinBand(bvb0) || g_pipelines.ReadsStream6(draw_pso))) {
                 g_pipelines.NoteCharacterDraw(draw_pso);
 #ifdef WWMI_DEBUG
@@ -347,7 +342,7 @@ std::optional<bool> ClaimDraw(DrawContext& ctx)
                     }
                     if (g_debug && skip_any &&
                         DiagOnce("SKIPONLY-SEEN", (int)((first_index * 31u + index_count) ^ (got ? 0x40000000u : 0u))))
-                        logger::write(
+                        logger::report(
                             "SKIPONLY-SEEN vs=%016llx first=%u count=%u vb0=%llx ibBytes=%u stride=%u -> hash %08x%s",
                             (unsigned long long)vs_hash, first_index, index_count, (unsigned long long)bvb0, ib_bytes,
                             vstride, got,
@@ -360,7 +355,7 @@ std::optional<bool> ClaimDraw(DrawContext& ctx)
                         if (di.skip) {
                             g_recognition.NoteSkipVbHashDrop();
                             if (g_debug && DiagOnce("SKIPONLY-DROP", (int)((vs_hash ^ got) ^ ((vs_hash ^ got) >> 32))))
-                                logger::write(
+                                logger::report(
                                     "SKIPONLY-DROP vs=%016llx first=%u count=%u hash=%08x -- the game's draw is cancelled",
                                     (unsigned long long)vs_hash, first_index, index_count, got);
                             return true;

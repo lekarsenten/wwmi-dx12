@@ -38,7 +38,7 @@ private:
 
     static uint32_t At(uint64_t key, uint32_t cap)
     {
-        return (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 32) & (cap - 1);
+        return (uint32_t)((key * 0xE789350F43E77629ull) >> 32) & (cap - 1);
     }
 
     static Record* FindIn(const Tab* t, uint64_t key)

@@ -56,6 +56,13 @@ struct HookTimer {
 };
 }
 
+static bool TakesBoneIndices(const input_element& e)
+{
+    return e.instance_step_rate == 0 &&
+        (e.format == format::r8g8b8a8_uint || e.format == format::r16g16b16a16_uint ||
+            e.format == format::r32g32b32a32_uint);
+}
+
 bool PipelineRegistry::CharacterPs(Slot* s, uint64_t ps)
 {
     const uint32_t gen = char_ps_gen_.load(std::memory_order_acquire);
@@ -149,6 +156,12 @@ bool PipelineRegistry::ReadsStream6(uint64_t pso)
     return s && s->vb6.load(std::memory_order_acquire);
 }
 
+bool PipelineRegistry::Skinned(uint64_t pso)
+{
+    const Slot* s = slots_.Find(pso);
+    return s && s->bones.load(std::memory_order_acquire);
+}
+
 bool PipelineRegistry::IsOutline(uint64_t pso)
 {
     const Slot* s = slots_.Find(pso);
@@ -196,7 +209,7 @@ bool PipelineRegistry::Facts::operator==(const Facts& o) const
 
 uint64_t PipelineRegistry::Facts::Hash() const
 {
-    uint64_t h = kFnv64Basis;
+    uint64_t h = 0x94E9B76CA63DB8C0ull;
     auto mix = [&h](uint64_t v) {
         h ^= v;
         h *= kFnv64Prime;
@@ -328,6 +341,7 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
     const void* cs_code = nullptr;
     size_t cs_size = 0;
     bool reads_vb6 = false;
+    bool bones = false;
     const input_element* input_layout = nullptr;
     uint32_t input_count = 0;
     for (uint32_t i = 0; i < subobject_count; ++i) {
@@ -386,6 +400,7 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
             in[k] = { e.semantic, e.semantic_index, (unsigned)e.format, e.buffer_binding, e.offset,
                 e.instance_step_rate };
             if (e.buffer_binding == 6) reads_vb6 = true;
+            if (TakesBoneIndices(e)) bones = true;
         }
         MigotoPort::RecordInputLayout(pipeline.handle, in.data(), input_count);
     }
@@ -469,6 +484,7 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
             s->chr.store(false, std::memory_order_release);
             s->chrg.store(0, std::memory_order_release);
             s->vb6.store(reads_vb6, std::memory_order_release);
+            s->bones.store(bones, std::memory_order_release);
             s->outline.store(false, std::memory_order_release);
             s->stand_in.store(0, std::memory_order_release);
             s->compute.store(cs_hash != 0, std::memory_order_release);
@@ -549,6 +565,7 @@ void PipelineRegistry::Forget(device* device, pipeline pipeline)
             s->chr.store(false);
             s->chrg.store(0);
             s->vb6.store(false);
+            s->bones.store(false);
             s->facts.store(nullptr, std::memory_order_release);
         }
     }

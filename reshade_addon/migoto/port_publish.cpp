@@ -10,6 +10,8 @@
 #include "HackerContext.h"
 #include "frame_analysis_engine.h"
 #include "dx12_context.h"
+#include "dx12_context_impl.h"
+#include "SlotCache.h"
 #include "dx12_pipeline.h"
 #include "dx12_wrap.h"
 #include "../core/log.h"
@@ -141,15 +143,27 @@ void RegisterGameTexture2D(MigotoPort::WrapTexture2D* w, unsigned content_hash)
     info.desc2D = w->desc;
 }
 
+struct NoDrops : SlotCache::DropListener {
+    void OnSlotDropped(wchar_t, unsigned) override {}
+};
+
+// Through a slot cache of its own: a slot read publishes while the engine's is being filled (PublishingForRead), and
+// emptying that one loses the slots already in it. At any other time the engine's may hold the slot: it is emptied.
 bool SetViaTarget(ResourceCopyTarget& tgt, ID3D11Resource* res, ID3D11View* view)
 {
+    static SlotCache* const cache = new SlotCache; // under the engine lock, as every publisher
+    if (!MigotoPort::PublishingForRead()) EndSlotCacheScope(&g_ctx);
     CommandListState cls{};
     cls.mHackerDevice = &g_dev;
     cls.mHackerContext = &g_ctx;
     cls.mOrigDevice1 = g_dev.GetPassThroughOrigDevice1();
     cls.mOrigContext1 = g_ctx.GetPassThroughOrigContext1();
+    cls.slot_cache = cache;
     if (!cls.mOrigContext1) return false;
-    tgt.SetResource(&cls, res, view, 0, 0, DXGI_FORMAT_UNKNOWN, 0);
+    tgt.SetResource(&cls, ResourceCopyInfo(res, view));
+    NoDrops no_drops;
+    cache->Flush(cls.mOrigContext1, no_drops);
+    cache->Reset();
     return true;
 }
 } // namespace

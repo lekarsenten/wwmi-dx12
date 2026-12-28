@@ -20,7 +20,7 @@ CommandListRegistry g_command_lists;
 
 uint32_t CommandListRegistry::BlockMap::hash(uintptr_t k, uint32_t cap)
 {
-    uint64_t x = (uint64_t)k * 0x9E3779B97F4A7C15ull;
+    uint64_t x = (uint64_t)k * 0x9C72990CE3CC44EBull;
     return (uint32_t)(x >> 32) & (cap - 1);
 }
 

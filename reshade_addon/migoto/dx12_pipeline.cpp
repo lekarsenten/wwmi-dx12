@@ -355,7 +355,7 @@ bool BuildRootSig(const std::vector<RootBind>& want, bool compute, RootSigEntry&
 
 RootSigEntry* GetRootSig(const std::vector<RootBind>& want, bool compute)
 {
-    uint64_t key = Fnv1a64(want.empty() ? "" : (const void*)want.data(), want.size() * sizeof(RootBind));
+    uint64_t key = Fnv1a64(want.empty() ? "" : (const void*)want.data(), want.size() * sizeof(RootBind), 0xB1CD481A09DB3614ull);
     key = Fnv1a64(&compute, sizeof(compute), key);
     auto it = H().rootsigs.find(key);
     if (it != H().rootsigs.end()) return it->second.rs ? &it->second : nullptr;
@@ -1836,14 +1836,14 @@ void TraceDispatch(const RootSigEntry& rse, UINT x, UINT y, UINT z)
 static uint64_t ContentHash(ShaderCode* s)
 {
     if (!s) return 0;
-    if (!s->content_hash) s->content_hash = Fnv1a64(s->code.data(), s->code.size()) | 1ull;
+    if (!s->content_hash) s->content_hash = Fnv1a64(s->code.data(), s->code.size(), 0xC0629C6AC5C166C1ull) | 1ull;
     return s->content_hash;
 }
 static uint64_t ContentHash(StateDesc* s)
 {
     if (!s) return 0;
     if (!s->content_hash) {
-        uint64_t h = Fnv1a64(&s->kind, sizeof(s->kind));
+        uint64_t h = Fnv1a64(&s->kind, sizeof(s->kind), 0xFCC55425AB715E54ull);
         switch (s->kind) {
         case 'B': h = Fnv1a64(&s->blend, sizeof(s->blend), h); break;
         case 'R': h = Fnv1a64(&s->raster, sizeof(s->raster), h); break;
@@ -1858,7 +1858,7 @@ static uint64_t ContentHash(InputLayoutDesc* l)
 {
     if (!l) return 0;
     if (!l->content_hash) {
-        uint64_t h = Fnv1a64("il", 2);
+        uint64_t h = Fnv1a64("il", 2, 0xF3B0B216445478ABull);
         for (const D3D12_INPUT_ELEMENT_DESC& e : l->elems) {
             if (e.SemanticName) h = Fnv1a64(e.SemanticName, strlen(e.SemanticName) + 1, h);
             h = Fnv1a64(&e.SemanticIndex, sizeof(e.SemanticIndex), h);
@@ -1920,7 +1920,7 @@ ID3D12PipelineState* GetGraphicsPso(ID3D12RootSignature* rs, DXGI_FORMAT rt_fmt[
     StateDesc* de = AsStateDesc(st.depth);
     InputLayoutDesc* il = AsInputLayout(st.layout);
 
-    uint64_t key = Fnv1a64(&rs, sizeof(rs));
+    uint64_t key = Fnv1a64(&rs, sizeof(rs), 0x8EDD03575E9896E6ull);
     for (ShaderCode* s : { vs, hs, ds, gs, ps }) {
         const uint64_t h = ContentHash(s);
         key = Fnv1a64(&h, sizeof(h), key);
@@ -1987,7 +1987,7 @@ static ID3D12PipelineState* GameStatePso(const Dx12Bridge& b, ID3D12RootSignatur
 {
     PipeState& st = State();
     ModPipeline mp;
-    uint64_t key = Fnv1a64(&rs, sizeof(rs));
+    uint64_t key = Fnv1a64(&rs, sizeof(rs), 0xD5F25253F1508ED3ull);
     for (int i = 0; i < 5; ++i) {
         ShaderCode* s = AsShaderCode(st.shader[i]);
         const uint64_t h = ContentHash(s);
@@ -2057,7 +2057,7 @@ ID3D12PipelineState* GetComputePso(ID3D12RootSignature* rs)
     PipeState& st = State();
     ShaderCode* cs = AsShaderCode(st.shader[5]);
     if (!cs || cs->code.empty()) return nullptr; // reported by IssueDispatch, which knows it is a no-op
-    uint64_t key = Fnv1a64(&rs, sizeof(rs));
+    uint64_t key = Fnv1a64(&rs, sizeof(rs), 0x84741E6AADE45158ull);
     {
         const uint64_t h = ContentHash(cs);
         key = Fnv1a64(&h, sizeof(h), key);

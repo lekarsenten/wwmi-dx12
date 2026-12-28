@@ -276,7 +276,7 @@ uint16_t SectionTexturePublisher::PublishCarried(
         const unsigned src = listed ? 1u : recalled ? 2u : refused ? 3u : 0u;
         if (g_debug &&
             DiagChanged("SECTEX-CARRY",
-                (int)(((unsigned)CompKey(dm, comp) * 16u + r) ^ (unsigned)(ps_hash * 0x9E3779B97F4A7C15ull >> 40)),
+                (int)(((unsigned)CompKey(dm, comp) * 16u + r) ^ (unsigned)(ps_hash * 0x71BA06FDB0877701ull >> 40)),
                 (unsigned long long)ct.hash << 32 | ct.fmt << 2 | src))
             logger::write("SECTEX-CARRY f=%u mod=%d comp=%d ps-t%u ps=%016llx does not read it: %s%u -- %08x fmt=%u",
                 g_frame_id, dm, comp, r, (unsigned long long)ps_hash,
@@ -355,10 +355,7 @@ void SectionTexturePublisher::NoteRefTextures(const DrawArgs& da)
 {
     if (!g_tex_ref_take.Watching()) return;
     command_list* const cmd_list = da.cmd_list;
-    {
-        const auto& st = g_command_lists.Gfx(cmd_list);
-        if (!g_recognition.InSkinBand(st.vb[0].va) && !st.vb[6].res) return;
-    }
+    if (!SkinnedDraw(g_command_lists.Gfx(cmd_list))) return;
     ForEachPsTexture(
         cmd_list, false, g_pipelines.SrvRegs(g_command_lists.Gfx(cmd_list).gfx_pso, 'p'), [](unsigned) { return true; },
         [](const PsTexture& t) { g_tex_ref_take.Note(t.ri.res); });
@@ -528,7 +525,7 @@ constexpr uint32_t kPlacelessFrames = 32;
 PlacelessDraw& PlacelessSlot(const PlacelessDraw& d)
 {
     thread_local PlacelessDraw t_placeless[256];
-    uint64_t h = d.ib_va ^ (d.vb_va * 0x9e3779b97f4a7c15ull) ^ (d.pso >> 4) ^ d.first_index ^
+    uint64_t h = d.ib_va ^ (d.vb_va * 0xf80a99d607e94f9dull) ^ (d.pso >> 4) ^ d.first_index ^
                  ((uint64_t)d.index_count << 32);
     h ^= h >> 29;
     return t_placeless[h & 255];
@@ -544,7 +541,7 @@ void SectionTexturePublisher::NoteMeshPlaces(const DrawArgs& da, DrawMesh& mesh)
     PlacelessDraw draw;
     {
         const auto& st = g_command_lists.Gfx(cmd_list);
-        if (!g_recognition.InSkinBand(st.vb[0].va) && !st.vb[6].res) return;
+        if (!SkinnedDraw(st)) return;
         draw.pso = st.gfx_pso;
     }
     const DrawMesh& bound = mesh.Bound(cmd_list);

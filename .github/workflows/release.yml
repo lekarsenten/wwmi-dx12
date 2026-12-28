@@ -12,7 +12,7 @@ jobs:
   package:
     runs-on: windows-latest
     steps:
-      - name: Check out this commit and its two submodules
+      - name: Check out this commit and its submodules
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -21,6 +21,7 @@ jobs:
           git fetch -q --depth 1 origin $env:GITHUB_SHA
           git checkout -q FETCH_HEAD
           git submodule update --init --depth 1
+          git -C third_party/pcre2 submodule update --init --depth 1 deps/sljit
 
       - name: Fetch Dear ImGui, the one ReShade SDK dependency the build uses
         run: git -C reshade_addon/sdk submodule update --init deps/imgui

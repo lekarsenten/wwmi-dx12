@@ -86,9 +86,9 @@ bool DisassembleText(
 bool AssembleSigned(IDxcLibrary* lib, IDxcAssembler* as, IDxcValidator* val, const std::string& text,
     std::vector<uint8_t>& code, std::string& why);
 
-// Loads dxcompiler.dll and dxil.dll from `dll_dir` once; later calls return the first outcome.
+// Loads dxcompiler.dll from `dll_dir` once; later calls return the first outcome.
 bool Init(const wchar_t* dll_dir, std::string& why);
-// Their DxcCreateInstance; false with "not initialised: <reason>" until Init succeeded.
-bool Factories(DxcCreateInstanceProc& dxc, DxcCreateInstanceProc& dxil, std::string& why);
+// Its DxcCreateInstance; false with "not initialised: <reason>" until Init succeeded.
+bool Factory(DxcCreateInstanceProc& create, std::string& why);
 
 } // namespace DxilText

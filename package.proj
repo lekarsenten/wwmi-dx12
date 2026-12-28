@@ -21,17 +21,17 @@
     <WwmiPackageFile Include="$(WwmiRoot)third_party\3Dmigoto\COPYING.txt" To="wwmi_dx12\licenses\3Dmigoto-COPYING.txt" />
     <WwmiPackageFile Include="$(WwmiRoot)third_party\3Dmigoto\LICENSE.GPL.txt" To="wwmi_dx12\licenses\3Dmigoto-LICENSE.GPL.txt" />
     <WwmiPackageFile Include="$(WwmiRoot)third_party\3Dmigoto\AUTHORS.txt" To="wwmi_dx12\licenses\3Dmigoto-AUTHORS.txt" />
-    <WwmiPackageFile Include="$(WwmiRoot)third_party\3Dmigoto\pcre2-10.30\LICENCE" To="wwmi_dx12\licenses\PCRE2-LICENCE.txt" />
-    <WwmiPackageFile Include="$(WwmiRoot)third_party\3Dmigoto\DirectXTK\LICENSE" To="wwmi_dx12\licenses\DirectXTK-LICENSE.txt" />
+    <WwmiPackageFile Include="$(WwmiRoot)third_party\pcre2\LICENCE.md" To="wwmi_dx12\licenses\PCRE2-LICENCE.txt" />
+    <WwmiPackageFile Include="$(WwmiRoot)third_party\pcre2\deps\sljit\LICENSE" To="wwmi_dx12\licenses\sljit-LICENSE.txt" />
+    <WwmiPackageFile Include="$(WwmiRoot)third_party\DirectXTK\LICENSE" To="wwmi_dx12\licenses\DirectXTK-LICENSE.txt" />
+    <WwmiPackageFile Include="$(WwmiRoot)third_party\DirectXTex\LICENSE" To="wwmi_dx12\licenses\DirectXTex-LICENSE.txt" />
     <WwmiPackageFile Include="$(WwmiRoot)reshade_addon\sdk\LICENSE.md" To="wwmi_dx12\licenses\ReShade-LICENSE.md" />
     <WwmiPackageFile Include="$(WwmiRoot)reshade_addon\sdk\deps\imgui\LICENSE.txt" To="wwmi_dx12\licenses\imgui-LICENSE.txt" />
     <WwmiPackageFile Include="$(WwmiRoot)package\licenses\crc32c-LICENSE.txt" To="wwmi_dx12\licenses\crc32c-LICENSE.txt" />
     <WwmiPackageFile Include="$(WwmiRoot)package\licenses\bcdec-LICENSE.txt" To="wwmi_dx12\licenses\bcdec-LICENSE.txt" />
     <WwmiPackageFile Include="$(WwmiRoot)third_party\dxc\bin\x64\dxcompiler.dll" To="wwmi_dx12\dxc\dxcompiler.dll" />
-    <WwmiPackageFile Include="$(WwmiRoot)third_party\dxc\bin\x64\dxil.dll" To="wwmi_dx12\dxc\dxil.dll" />
     <WwmiPackageFile Include="$(WwmiRoot)third_party\dxc\LICENSE-LLVM.txt" To="wwmi_dx12\dxc\LICENSE-LLVM.txt" />
     <WwmiPackageFile Include="$(WwmiRoot)third_party\dxc\LICENSE-MIT.txt" To="wwmi_dx12\dxc\LICENSE-MIT.txt" />
-    <WwmiPackageFile Include="$(WwmiRoot)third_party\dxc\LICENSE-MS.txt" To="wwmi_dx12\dxc\LICENSE-MS.txt" />
   </ItemGroup>
   <UsingTask TaskName="WwmiWriteUtf16" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>

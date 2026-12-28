@@ -1184,8 +1184,7 @@ bool RfxDxilInit(const wchar_t* dll_dir, std::string& why)
 bool RfxDxilDisassemble(const void* code, size_t size, std::string& text, std::string& why)
 {
     DxcCreateInstanceProc create = nullptr;
-    DxcCreateInstanceProc dxil_create = nullptr;
-    if (!Factories(create, dxil_create, why)) return false;
+    if (!Factory(create, why)) return false;
     if (!code || size < 32) {
         why = "no shader bytes";
         return false;
@@ -1204,8 +1203,7 @@ bool RfxDxilPatch(const void* ps, size_t ps_size, const RfxDxilSpec& spec, RfxDx
 {
     std::lock_guard<std::mutex> l(g_mtx);
     DxcCreateInstanceProc dxc_create = nullptr;
-    DxcCreateInstanceProc dxil_create = nullptr;
-    if (!Factories(dxc_create, dxil_create, out.why)) return false;
+    if (!Factory(dxc_create, out.why)) return false;
     if (!ps || ps_size < 32) {
         out.why = "no shader bytes";
         return false;
@@ -1217,7 +1215,7 @@ bool RfxDxilPatch(const void* ps, size_t ps_size, const RfxDxilSpec& spec, RfxDx
     if (FAILED(dxc_create(CLSID_DxcLibrary, __uuidof(IDxcLibrary), (void**)&lib)) ||
         FAILED(dxc_create(CLSID_DxcCompiler, __uuidof(IDxcCompiler), (void**)&comp)) ||
         FAILED(dxc_create(CLSID_DxcAssembler, __uuidof(IDxcAssembler), (void**)&as)) ||
-        FAILED(dxil_create(CLSID_DxcValidator, __uuidof(IDxcValidator), (void**)&val))) {
+        FAILED(dxc_create(CLSID_DxcValidator, __uuidof(IDxcValidator), (void**)&val))) {
         out.why = "DxcCreateInstance failed";
         return false;
     }
@@ -1244,8 +1242,7 @@ bool RfxDxilZeroOffset(const void* vs, size_t vs_size, RfxDxilResult& out)
 {
     std::lock_guard<std::mutex> l(g_mtx);
     DxcCreateInstanceProc dxc_create = nullptr;
-    DxcCreateInstanceProc dxil_create = nullptr;
-    if (!Factories(dxc_create, dxil_create, out.why)) return false;
+    if (!Factory(dxc_create, out.why)) return false;
     if (!vs || vs_size < 32) {
         out.why = "no shader bytes";
         return false;
@@ -1257,7 +1254,7 @@ bool RfxDxilZeroOffset(const void* vs, size_t vs_size, RfxDxilResult& out)
     if (FAILED(dxc_create(CLSID_DxcLibrary, __uuidof(IDxcLibrary), (void**)&lib)) ||
         FAILED(dxc_create(CLSID_DxcCompiler, __uuidof(IDxcCompiler), (void**)&comp)) ||
         FAILED(dxc_create(CLSID_DxcAssembler, __uuidof(IDxcAssembler), (void**)&as)) ||
-        FAILED(dxil_create(CLSID_DxcValidator, __uuidof(IDxcValidator), (void**)&val))) {
+        FAILED(dxc_create(CLSID_DxcValidator, __uuidof(IDxcValidator), (void**)&val))) {
         out.why = "DxcCreateInstance failed";
         return false;
     }
@@ -1284,8 +1281,7 @@ bool RfxDxilLiteralStores(
 {
     std::lock_guard<std::mutex> l(g_mtx);
     DxcCreateInstanceProc dxc_create = nullptr;
-    DxcCreateInstanceProc dxil_create = nullptr;
-    if (!Factories(dxc_create, dxil_create, why)) return false;
+    if (!Factory(dxc_create, why)) return false;
     if (!ps || ps_size < 32) {
         why = "no shader bytes";
         return false;
@@ -1317,8 +1313,7 @@ bool RfxDxilCompilePixel(const std::string& source, const std::wstring& path, st
 {
     std::lock_guard<std::mutex> l(g_mtx);
     DxcCreateInstanceProc dxc_create = nullptr;
-    DxcCreateInstanceProc dxil_create = nullptr;
-    if (!Factories(dxc_create, dxil_create, why)) return false;
+    if (!Factory(dxc_create, why)) return false;
     Com<IDxcLibrary> lib;
     Com<IDxcCompiler> comp;
     Com<IDxcIncludeHandler> inc;

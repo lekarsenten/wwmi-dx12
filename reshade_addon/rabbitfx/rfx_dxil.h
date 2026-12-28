@@ -2,7 +2,7 @@
 //
 // On DX11 RabbitFX regex-patches the game's pixel shader ASSEMBLY. The DX12 game ships DXIL, and the
 // same edit is possible one level up: dxcompiler.dll disassembles a DXIL container to LLVM IR text and
-// ASSEMBLES such text back (IDxcAssembler), and dxil.dll validates and signs the result (IDxcValidator)
+// ASSEMBLES such text back (IDxcAssembler), then validates and signs the result (IDxcValidator)
 // -- the same signature every .cso we build with dxc carries. DXIL's discard, texture load / sample and
 // output writes are plain calls, so the ini's straight-line injection needs no control flow: it goes in
 // at the function's entry.

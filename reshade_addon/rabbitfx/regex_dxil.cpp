@@ -666,8 +666,7 @@ bool RegexDxilApply(
 {
     out = RegexDxilResult();
     DxcCreateInstanceProc dxc = nullptr;
-    DxcCreateInstanceProc dxil = nullptr;
-    if (!Factories(dxc, dxil, out.why)) return false;
+    if (!Factory(dxc, out.why)) return false;
     if (!ps || size < 32) {
         out.why = "no shader bytes";
         return false;
@@ -679,7 +678,7 @@ bool RegexDxilApply(
     if (FAILED(dxc(CLSID_DxcLibrary, __uuidof(IDxcLibrary), (void**)&lib)) ||
         FAILED(dxc(CLSID_DxcCompiler, __uuidof(IDxcCompiler), (void**)&comp)) ||
         FAILED(dxc(CLSID_DxcAssembler, __uuidof(IDxcAssembler), (void**)&as)) ||
-        FAILED(dxil(CLSID_DxcValidator, __uuidof(IDxcValidator), (void**)&val))) {
+        FAILED(dxc(CLSID_DxcValidator, __uuidof(IDxcValidator), (void**)&val))) {
         out.why = "DxcCreateInstance failed";
         return false;
     }

@@ -95,7 +95,7 @@ thread_local std::unique_ptr<LookupMemo[]> t_memo;
 LookupMemo& MemoFor(uint64_t vb_va)
 {
     if (!t_memo) t_memo = std::make_unique<LookupMemo[]>(kMemoSlots);
-    return t_memo[(size_t)(((vb_va >> 8) * 0x9E3779B97F4A7C15ull) >> 52)];
+    return t_memo[(size_t)(((vb_va >> 8) * 0xA39628CA9AF19E87ull) >> 52)];
 }
 
 bool MemoStands(const LookupMemo& m, uint64_t vb_va, uint32_t gen, MemoWait wait)

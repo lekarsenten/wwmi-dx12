@@ -574,6 +574,11 @@ void TypedTrampoline(const MigotoPort::ObservedCmd& in, void*)
 }
 } // namespace
 
+void SendHeldBinds()
+{
+    FlushSlotCache(&g_ctx);
+}
+
 void SetTypedObserver(void (*fn)(const ObservedCommand&, void* user), void* user)
 {
     g_typed_cb = fn;
