@@ -24,6 +24,8 @@ void AddonSettings::Load(const std::wstring& path)
     match_weather = Int(L"match_weather", 0) != 0;
     weather_transition_s = (std::clamp)(Int(L"weather_transition", kWeatherTransitionDefault), kWeatherTransitionMin, kWeatherTransitionMax);
     shader_regex = Int(L"shader_regex", 0) != 0;
+    char_lights = Int(L"char_lights", 0) != 0;
+    char_lights_strength = (std::clamp)(Int(L"char_lights_strength", 100), 0, kCharLightsStrengthMax);
     background_loading = Int(L"tex_background", 1) != 0;
     texlod_resemblance = Int(L"lod_resemblance", 1) != 0;
     texlod_cache = Int(L"lod_cache", 1) != 0;

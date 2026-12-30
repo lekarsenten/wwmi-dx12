@@ -109,6 +109,7 @@ exit /b 0</Command>
     <ClCompile Include="reshade_addon\instrumentation\diag_arms.cpp" />
     <ClCompile Include="reshade_addon\instrumentation\uav_stalker.cpp" />
     <ClCompile Include="reshade_addon\instrumentation\perf_panel.cpp" />
+    <ClCompile Include="reshade_addon\draw\char_lights.cpp" />
     <ClCompile Include="reshade_addon\draw\draw_hook.cpp" />
     <ClCompile Include="reshade_addon\draw\draw_claim.cpp" />
     <ClCompile Include="reshade_addon\draw\draw_probes.cpp" />
@@ -127,6 +128,7 @@ exit /b 0</Command>
     <ClCompile Include="reshade_addon\instrumentation\removal_pin.cpp" />
     <ClCompile Include="reshade_addon\hooks\dxil_psv.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\dxil_text.cpp" />
+    <ClCompile Include="reshade_addon\rabbitfx\lamp_dxil.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\rfx_dxil.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\regex_dxil.cpp" />
     <ClCompile Include="reshade_addon\rabbitfx\mod_pso_worker.cpp" />
@@ -200,6 +202,7 @@ exit /b 0</Command>
     <ClCompile Include="reshade_addon\instrumentation\shader_capture.cpp" />
     <ClCompile Include="reshade_addon\instrumentation\debug_pipe.cpp" />
     <ClCompile Include="reshade_addon\instrumentation\opacity_watch.cpp" />
+    <ClCompile Include="reshade_addon\instrumentation\skel_capture.cpp" />
     <ClCompile Include="reshade_addon\instrumentation\ab_test.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_dangling.cpp" />
     <ClCompile Include="reshade_addon\textures\tex_ref_take.cpp" />

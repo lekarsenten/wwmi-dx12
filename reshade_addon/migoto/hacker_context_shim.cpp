@@ -6,6 +6,8 @@
 #include "dx12_pipeline.h"
 #include "dx12_wrap.h"
 #include "port_api_internal.h"
+#include "command_observer.h"
+#include "store_readback.h"
 #include "../core/log.h"
 #include <set>
 #include <utility>
@@ -50,6 +52,11 @@ HRESULT HackerContext::ComputeDHash(ID3D11Texture2D* texture, UINT mipLevel, DXG
             mipLevel, (unsigned)srvFormat, (unsigned long long)outHash, known ? "" : " (none kept)");
 #endif
     return known ? S_OK : E_FAIL;
+}
+
+ID3D11Buffer* HackerContext::GetReadbackBuffer(UINT /*size*/)
+{
+    return MigotoPort::g_command_observer.InStore() ? MigotoPort::g_store_readback.Token() : nullptr;
 }
 
 void HackerContext::InitIniParams()

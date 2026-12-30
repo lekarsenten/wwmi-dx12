@@ -47,6 +47,9 @@ struct CbSizes {
     bool operator==(const CbSizes&) const = default;
 };
 
+// What a pixel shader reads of the scenery's lamps, by the types of its constants.
+enum class LampRead : uint8_t { None, All, One };
+
 // Every PSO the game made, by handle: its shader hashes, what its shaders read, and the variants
 // of it the add-on builds (decensor, UID cut). The handle table is lock-free for the bind hook's path.
 class PipelineRegistry {
@@ -84,6 +87,7 @@ public:
     bool PsCbufferBytes(uint64_t pso, unsigned reg, uint32_t& bytes);
     // All of a stage's ('v' or 'p') at once; null when its shader could not be read. Never freed.
     const CbSizes* Cbuffers(uint64_t pso, char stage);
+    LampRead PsLamps(uint64_t pso); // lock-free
     PipelineHookStats TakeStats();
 
     // The creation hooks' work: the PSO's shaders registered and read, its record made; and unmade. A pipeline the
@@ -100,6 +104,7 @@ private:
         DxilSrvRegs vs_srv;
         CbSizes vs_cb;
         CbSizes ps_cb;
+        LampRead ps_lamps = LampRead::None;
         bool ps_srv_ok = false;
         bool vs_srv_ok = false;
         bool vs_cb_ok = false;

@@ -220,7 +220,9 @@ UnstampTally StampLedger::UnstampAll(void (*hold)(uint64_t res))
 void SetAddonDisabled(bool dis)
 {
     if (dis == g_addon.disabled.load()) return;
+    static std::atomic<uint64_t> hashed_at_off{ 0 };
     if (dis) {
+        hashed_at_off.store(g_tex_stats.hash_all.load());
         const UnstampTally t = g_stamps.UnstampAll(nullptr);
         g_addon.disabled.store(true);
         logger::write("A1: addon DISABLED -- %u stamped slot(s) given the game's texture back, and %u of %zu still "
@@ -230,8 +232,9 @@ void SetAddonDisabled(bool dis)
         // BEFORE the hooks resume: nothing may read a stale slot
         g_descriptors.Clear();
         g_stamps.Clear();
-        logger::write(
-            "A1: addon re-enabled -- descriptor slot records cleared (stale while bypassed); they refill as the game writes descriptors");
+        logger::write("A1: addon re-enabled -- %llu texture upload(s) recognised meanwhile; descriptor slot records cleared "
+                      "(stale while bypassed), they refill as the game writes descriptors",
+            (unsigned long long)(g_tex_stats.hash_all.load() - hashed_at_off.load()));
         g_addon.disabled.store(false);
     }
 }

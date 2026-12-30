@@ -38,6 +38,7 @@ thread_local void* t_observer_user = nullptr;
 thread_local TypedCommandObserverFn t_typed = nullptr;
 thread_local void* t_typed_user = nullptr;
 thread_local const wchar_t* t_cur_ini_line = nullptr;
+thread_local bool t_in_store = false;
 thread_local uint64_t t_cmd_child = 0;
 thread_local bool t_bound_loading = false; // PortApi::BoundLoading
 thread_local CustomResource* t_this_loading = nullptr; // CommandObserver::ThisLoading
@@ -262,6 +263,7 @@ public:
     bool file_to_custom = false; // file_src goes into a custom resource, which can wait for the background load
     ResourceCopyOperation* this_copy = nullptr;
     bool is_run = false;
+    bool is_store = false;
     CommandObserver::CmdCost* cost = nullptr;
     explicit ObservedCommand(std::shared_ptr<CommandListCommand> c)
         : inner(std::move(c))
@@ -285,6 +287,7 @@ public:
                 sel_always = true;
             }
         } else if (StoreCommand* sc = dynamic_cast<StoreCommand*>(ic)) {
+            is_store = true;
             if (sc->var)
                 sel_var = &sc->var->fval;
             else
@@ -387,6 +390,11 @@ void CommandObserver::Observe(const wchar_t* ini_line)
 const wchar_t* CommandObserver::CurrentIniLine() const
 {
     return t_cur_ini_line;
+}
+
+bool CommandObserver::InStore() const
+{
+    return t_in_store;
 }
 
 bool CommandObserver::Active() const
@@ -672,7 +680,9 @@ void ObservedCommand::run(CommandListState* state)
     ResourceCopyOperation* const held = this_copy && state->resource && !state->this_target ? this_copy : nullptr;
     DeferredBinding bound;
     if (held) held->deferred = &bound;
+    t_in_store = is_store;
     if (!is_run || !g_command_observer.RunExplicit(inner.get(), state)) inner->run(state);
+    t_in_store = false;
     if (held) {
         held->deferred = nullptr;
         if (bound.assigned) {

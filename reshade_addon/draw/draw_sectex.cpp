@@ -552,12 +552,15 @@ void SectionTexturePublisher::NoteMeshPlaces(const DrawArgs& da, DrawMesh& mesh)
     draw.index_count = da.index_count;
     PlacelessDraw& memo = PlacelessSlot(draw);
     if (!crawl && memo.Same(draw) && g_frame_id - memo.frame < kPlacelessFrames) return;
-    const uint32_t ib_hash = mesh.DrawnHash(da);
-    if (!ib_hash) return;
+    const MeshHashes& seen = mesh.Hashes(da);
+    if (!seen.Best() || (crawl && seen.counted && !seen.whole)) return;
     uint64_t ps_hash = 0;
     cmd_list->get_private_data(s_iid_ps_hash, &ps_hash);
-    const uint64_t pass = TexLookMeshPassOf(ib_hash, da.first_index, da.index_count, ps_hash);
-    const uint32_t mask = crawl ? ~0u : g_tex_look.MeshMask(pass, kSectionTexRegs);
+    const auto pass_of = [&](uint32_t h) { return TexLookMeshPassOf(h, da.first_index, da.index_count, ps_hash); };
+    const auto has_places = [&](uint32_t h) { return g_tex_look.MeshMask(pass_of(h), kSectionTexRegs) != 0; };
+    const uint32_t named = crawl ? seen.Best() : seen.Named(has_places); // older files name the drawn hash
+    const uint64_t pass = pass_of(named);
+    const uint32_t mask = crawl ? ~0u : named ? g_tex_look.MeshMask(pass, kSectionTexRegs) : 0u;
     if (!mask) {
         draw.frame = g_frame_id;
         memo = draw;

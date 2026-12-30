@@ -138,6 +138,9 @@
     <ClCompile Include="reshade_addon\migoto\frame_analysis_engine.cpp">
       <Filter>migoto</Filter>
     </ClCompile>
+    <ClCompile Include="reshade_addon\migoto\store_readback.cpp">
+      <Filter>migoto</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\migoto\dx12_dump_readback.cpp">
       <Filter>migoto</Filter>
     </ClCompile>

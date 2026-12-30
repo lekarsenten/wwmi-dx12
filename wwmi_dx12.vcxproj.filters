@@ -48,6 +48,12 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="reshade_addon\draw\char_lights.cpp">
+      <Filter>draw</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\rabbitfx\lamp_dxil.cpp">
+      <Filter>rabbitfx</Filter>
+    </ClCompile>
     <ClCompile Include="reshade_addon\wwmi_addon.cpp" />
     <ClCompile Include="reshade_addon\addon\addon.cpp">
       <Filter>addon</Filter>
@@ -404,6 +410,9 @@
       <Filter>instrumentation</Filter>
     </ClCompile>
     <ClCompile Include="reshade_addon\instrumentation\opacity_watch.cpp">
+      <Filter>instrumentation</Filter>
+    </ClCompile>
+    <ClCompile Include="reshade_addon\instrumentation\skel_capture.cpp">
       <Filter>instrumentation</Filter>
     </ClCompile>
     <ClCompile Include="reshade_addon\textures\tex_ref_take.cpp">

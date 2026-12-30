@@ -163,6 +163,7 @@
     <ClCompile Include="reshade_addon\migoto\shim_unmet.cpp" />
     <ClCompile Include="reshade_addon\migoto\port_compat.cpp" />
     <ClCompile Include="reshade_addon\migoto\port_skel_copies.cpp" />
+    <ClCompile Include="reshade_addon\migoto\store_readback.cpp" />
     <ClCompile Include="reshade_addon\migoto\frame_analysis_format.cpp">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>

@@ -48,6 +48,7 @@ public:
     void Observe(const wchar_t* ini_line);
     // The ini line of the command this thread is running, or null between commands (COPY-WHAT names its copy).
     const wchar_t* CurrentIniLine() const;
+    bool InStore() const; // ... and it is a `store`
     bool Active() const;
     bool Any() const;
 

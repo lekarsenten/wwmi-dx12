@@ -33,27 +33,51 @@ bool CharacterRecognition::IsCharMeshVb0(uint64_t vb0)
 
 void CharacterRecognition::NoteCharMeshVb0(uint64_t vb0, const CharVbOrigin& origin)
 {
+    NoteLearned(vb0);
     std::lock_guard l(char_mesh_mutex_);
     char_mesh_vb0_[vb0] = origin;
 }
 
-void CharacterRecognition::ForgetCharMeshVb0(uint64_t va, uint64_t bytes)
+void CharacterRecognition::NoteLearned(uint64_t va)
+{
+    uint64_t lo = learned_lo_.load();
+    while (va < lo && !learned_lo_.compare_exchange_weak(lo, va)) {}
+    uint64_t hi = learned_hi_.load();
+    while (va >= hi && !learned_hi_.compare_exchange_weak(hi, va + 1)) {}
+}
+
+template <class M> static size_t EraseRange(M& m, uint64_t va, uint64_t end)
+{
+    const size_t had = m.size();
+    m.erase(m.lower_bound(va), m.lower_bound(end));
+    return had - m.size();
+}
+
+void CharacterRecognition::ForgetAddresses(uint64_t va, uint64_t bytes, const char* why)
 {
     if (!va) return;
-    if (!bytes) bytes = 1;
-    unsigned n = 0;
+    const uint64_t end = va + (bytes ? bytes : 1);
+    if (end <= learned_lo_.load() || va >= learned_hi_.load()) return;
+    size_t meshes = 0;
+    size_t lods = 0;
+    size_t anchors = 0;
     {
         std::lock_guard l(char_mesh_mutex_);
-        for (auto it = char_mesh_vb0_.begin(); it != char_mesh_vb0_.end();)
-            if (it->first >= va && it->first - va < bytes) {
-                it = char_mesh_vb0_.erase(it);
-                ++n;
-            } else
-                ++it;
+        meshes = EraseRange(char_mesh_vb0_, va, end);
     }
-    if (n && logger::enabled(2))
-        logger::write("CHARVB: forgot %u learned VB0(s) in destroyed buffer va=%llx bytes=%llu", n,
-            (unsigned long long)va, (unsigned long long)bytes);
+    {
+        std::lock_guard l(char_skel_mutex_);
+        lods = EraseRange(char_lod_vb0_, va, end);
+    }
+    {
+        std::lock_guard l(ib_anchor_mutex_);
+        EraseRange(ib_ev_, va, end);
+        anchors = EraseRange(ib_anchor_, va, end);
+    }
+    if (meshes + lods + anchors && logger::enabled(2))
+        logger::write("CHARVB: forgot %zu character mesh(es), %zu LOD(s) and %zu index buffer(s) learned in va=%llx "
+                      "bytes=%llu: %s",
+            meshes, lods, anchors, (unsigned long long)va, (unsigned long long)bytes, why);
 }
 
 bool CharacterRecognition::AnyCharMesh()
@@ -90,6 +114,7 @@ bool CharacterRecognition::RecogniseLod(uint32_t skel_hash, uint64_t vb0, bool* 
 {
     std::lock_guard l(char_skel_mutex_);
     if (skel_hash && vb0 && frame_skel_.count(skel_hash)) {
+        NoteLearned(vb0);
         if (char_lod_vb0_.insert(vb0).second) *linked_now = true;
     }
     return vb0 && char_lod_vb0_.count(vb0) != 0;
@@ -151,6 +176,7 @@ bool CharacterRecognition::IbAnchorNoteAndAsk(
     if (declared.empty()) return false;
     const uint64_t ns_hash = Mods().At(mod_id).ns_hash;
     if (!ns_hash) return false;
+    NoteLearned(ib_va);
     std::lock_guard l(ib_anchor_mutex_);
     IbEvidence& e = ib_ev_[ib_va];
     if (e.frame != g_frame_id || e.ns_hash != ns_hash) {
@@ -214,15 +240,6 @@ bool CharacterRecognition::IbAnchorJustLearned(uint64_t index_va)
     if (it == ib_anchor_.begin()) return false;
     --it;
     return index_va - it->first < it->second.bytes && it->second.learned + 1 == g_frame_id;
-}
-
-void CharacterRecognition::IbAnchorForget(uint64_t va, uint64_t bytes)
-{
-    if (!va) return;
-    if (!bytes) bytes = 1;
-    std::lock_guard l(ib_anchor_mutex_);
-    ib_ev_.erase(ib_ev_.lower_bound(va), ib_ev_.lower_bound(va + bytes));
-    ib_anchor_.erase(ib_anchor_.lower_bound(va), ib_anchor_.lower_bound(va + bytes));
 }
 
 uint32_t HashBoneCB(ID3D12Resource* res, uint64_t va)

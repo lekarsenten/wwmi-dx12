@@ -1,8 +1,8 @@
 // IbVbHash.hlsl -- stateless WWMI character recognition by the POSITION VB hash (3dmigoto's ini `hash=`).
 // Two dispatches per (ib, vb) pair (cached, deferred), separated by a UAV barrier:
 //   pass 0, ONE group: max vertex index over the IB, each thread a strided subset, InterlockedMax into
-//           groupshared -> vertexCount = max+1 (the vanilla vertex count, which the ini does not carry);
-//           writes the header (vbBytes, maxIdx)
+//           groupshared -> vertexCount = max+1 (the vanilla vertex count, which the ini does not carry), or
+//           g_vertices where the caller knows the count and it is the larger; writes the header (vbBytes, maxIdx)
 //   pass 1, as many groups as the VB view needs: crc32c of the VB prefix [0 : vertexCount*stride] in
 //           SLICE-byte slices, one per thread across all groups, in place through the SRV; every thread
 //           writes (crc, sliceBytes), threads past the prefix write (0, 0)
@@ -26,6 +26,7 @@ cbuffer Params : register(b0) {
     uint g_vbStride;
     uint g_vbExtent;
     uint g_pass;
+    uint g_vertices; // the mesh's vertex count, 0 = not known
 };
 
 #define THREADS 1024u
@@ -65,7 +66,7 @@ void main(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID)
 
         if (tid == 0u) {
             const uint maxIdx = gMax;
-            const uint vbBytes = min((maxIdx + 1u) * g_vbStride, g_vbExtent);
+            const uint vbBytes = min(max(maxIdx + 1u, g_vertices) * g_vbStride, g_vbExtent);
             Out.Store2(0u, uint2(vbBytes, maxIdx));
         }
         return;

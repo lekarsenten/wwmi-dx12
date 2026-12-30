@@ -290,7 +290,7 @@ void PushGameConstantBufferRecord(
 }
 
 void PushGameConstantBuffer(char stage, unsigned slot, ID3D12Resource* res, unsigned long long gpu_va,
-    unsigned dx11_byte_width, unsigned copy, bool exact_width)
+    unsigned dx11_byte_width, unsigned copy, bool exact_width, bool one_object)
 {
     std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
     if (!g_loaded) return;
@@ -312,7 +312,9 @@ void PushGameConstantBuffer(char stage, unsigned slot, ID3D12Resource* res, unsi
 
     static auto* slots = new SlotWrappers<StageSlotCopy, MigotoPort::WrapBuffer>();
     size_t moved_to = 0;
-    MigotoPort::WrapBuffer* w = slots->Unheld({ si, slot, copy }, MigotoPort::State().cb[si][slot], &moved_to);
+    MigotoPort::WrapBuffer* w = one_object
+        ? slots->Get({ si, slot, copy })
+        : slots->Unheld({ si, slot, copy }, MigotoPort::State().cb[si][slot], &moved_to);
     if (moved_to && logger::enabled(1)) {
         static std::mutex m;
         static std::set<size_t> seen;
@@ -680,32 +682,63 @@ int PushGameBufferSrv(char stage, unsigned slot, ID3D12Resource* res, unsigned l
     return ours || !held ? kPushTexPublished : kPushTexOverMod;
 }
 
-bool PipeStateSrvHeld(char stage, unsigned slot)
+struct ComputeBindsAside::Binds {
+    struct Cb {
+        ID3D11Buffer* buffer = nullptr;
+        MigotoPort::CbWindow window;
+    };
+    std::vector<ID3D11ShaderResourceView*> srv;
+    std::vector<ID3D11UnorderedAccessView*> uav;
+    std::vector<Cb> cb;
+};
+
+ComputeBindsAside::ComputeBindsAside()
+    : binds_(std::make_unique<Binds>())
 {
     std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
-    if (!g_loaded) return false;
-    const int si = MigotoPort::StageIndex(stage);
-    if (si < 0 || slot >= (unsigned)MigotoPort::kMaxSRV) return false;
-    ID3D11ShaderResourceView* cur = BoundShaderResource(stage, slot);
-    if (!cur) return false;
-    const bool game = cur == PublishedTextureView(si, slot) ||
-        cur == (ID3D11ShaderResourceView*)g_gamebufsrv_view.Find({ si, slot });
-    cur->Release();
-    return !game;
+    if (!g_loaded) return;
+    if (!MigotoPort::PublishingForRead()) EndSlotCacheScope(&g_ctx);
+    MigotoPort::PipeState& st = MigotoPort::State();
+    const int c = MigotoPort::StageIndex('c');
+    binds_->srv.resize(MigotoPort::kMaxSRV);
+    binds_->uav.resize(MigotoPort::kMaxUAV);
+    binds_->cb.resize(MigotoPort::kMaxCB);
+    for (size_t r = 0; r < binds_->srv.size(); ++r) {
+        MigotoPort::BindSlot(binds_->srv[r], st.srv[c][r]);
+        MigotoPort::BindSlot(st.srv[c][r], (ID3D11ShaderResourceView*)nullptr);
+    }
+    for (size_t r = 0; r < binds_->uav.size(); ++r) {
+        MigotoPort::BindSlot(binds_->uav[r], st.uav[r]);
+        MigotoPort::BindSlot(st.uav[r], (ID3D11UnorderedAccessView*)nullptr);
+    }
+    for (size_t r = 0; r < binds_->cb.size(); ++r) {
+        MigotoPort::BindSlot(binds_->cb[r].buffer, st.cb[c][r]);
+        MigotoPort::BindSlot(st.cb[c][r], (ID3D11Buffer*)nullptr);
+        binds_->cb[r].window = st.cb_window[c][r];
+        st.cb_window[c][r] = {};
+    }
 }
 
-bool PipeStateComputeUavHeld(unsigned slot)
+ComputeBindsAside::~ComputeBindsAside()
 {
     std::lock_guard<std::recursive_mutex> engine_lk(EngineLock());
-    if (!g_loaded || slot >= (unsigned)MigotoPort::kMaxUAV) return false;
-    ID3D11DeviceContext1* octx = g_ctx.GetPassThroughOrigContext1();
-    if (!octx) return false;
-    ID3D11UnorderedAccessView* cur = nullptr;
-    octx->CSGetUnorderedAccessViews(slot, 1, &cur);
-    if (!cur) return false;
-    const bool game = (ID3D11UnorderedAccessView*)g_gameuav_view.Find(slot) == cur;
-    cur->Release();
-    return !game;
+    if (binds_->srv.empty()) return;
+    if (!MigotoPort::PublishingForRead()) EndSlotCacheScope(&g_ctx);
+    MigotoPort::PipeState& st = MigotoPort::State();
+    const int c = MigotoPort::StageIndex('c');
+    for (size_t r = 0; r < binds_->srv.size(); ++r) {
+        MigotoPort::BindSlot(st.srv[c][r], binds_->srv[r]);
+        MigotoPort::BindSlot(binds_->srv[r], (ID3D11ShaderResourceView*)nullptr);
+    }
+    for (size_t r = 0; r < binds_->uav.size(); ++r) {
+        MigotoPort::BindSlot(st.uav[r], binds_->uav[r]);
+        MigotoPort::BindSlot(binds_->uav[r], (ID3D11UnorderedAccessView*)nullptr);
+    }
+    for (size_t r = 0; r < binds_->cb.size(); ++r) {
+        MigotoPort::BindSlot(st.cb[c][r], binds_->cb[r].buffer);
+        MigotoPort::BindSlot(binds_->cb[r].buffer, (ID3D11Buffer*)nullptr);
+        st.cb_window[c][r] = binds_->cb[r].window;
+    }
 }
 
 void SetPixelShaderTextures(uint64_t ini_hash, uint64_t lo, uint64_t hi, bool known)

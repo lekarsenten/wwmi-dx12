@@ -551,6 +551,7 @@ void DumpGameDispatch(command_list* cmd_list, bool shapekey, uint64_t cs_hash, u
             (unsigned long long)layh);
         MigotoPort::FrameAnalysisNote(line);
     }
+    const PortApi::ComputeBindsAside aside;
     DumpSlots& pushed = SlotsOf('c');
     for (const Found& f : found) {
         const MappedBind& mb = f.mb;
@@ -566,9 +567,7 @@ void DumpGameDispatch(command_list* cmd_list, bool shapekey, uint64_t cs_hash, u
             snprintf(same, sizeof same, " -- the same buffer as %cs-%c%u, dumped there", first->stage, first->cls,
                 first->reg);
         if (f.kind == TargetClass::ShaderResource) {
-            if (PortApi::PipeStateSrvHeld('c', f.reg))
-                verdict = " -- kept: PipeState holds an ini bind there";
-            else if (mb.texture) {
+            if (mb.texture) {
                 PortApi::PushGameTexture('c', f.reg, mb.res, g_tex_identity.HashOf(reinterpret_cast<uint64_t>(mb.res)));
                 pushed.tex[f.reg] = true;
             } else if (first) {
@@ -583,8 +582,6 @@ void DumpGameDispatch(command_list* cmd_list, bool shapekey, uint64_t cs_hash, u
                 verdict = " -- not published: past the 8 UAV registers DX11 has";
             else if (mb.texture)
                 verdict = " -- not published: a texture UAV";
-            else if (PortApi::PipeStateComputeUavHeld(f.reg))
-                verdict = " -- kept: PipeState holds an ini bind there";
             else if (first)
                 verdict = same;
             else if (PortApi::PushGameComputeUav(f.reg, mb.res, mb.size, mb.va) == PortApi::kPushUavNotUavResource)
@@ -597,8 +594,6 @@ void DumpGameDispatch(command_list* cmd_list, bool shapekey, uint64_t cs_hash, u
         } else {
             if (f.reg >= (unsigned)MigotoPort::kMaxCB)
                 verdict = " -- not published: past the 14 constant buffers DX11 has";
-            else if (PortApi::PipeStateCbBound('c', f.reg))
-                verdict = " -- kept: PipeState holds a bind there";
             else {
                 PortApi::PushGameConstantBufferRecord('c', f.reg, mb.res, mb.va, CbBytes(mb.size));
                 pushed.cb[f.reg] = true;

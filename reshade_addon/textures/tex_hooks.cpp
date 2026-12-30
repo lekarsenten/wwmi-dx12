@@ -12,7 +12,7 @@
 #include "tex_lineage.h"
 #include "tex_crawl.h"
 #include "tex_dhash_table.h"
-#include "../mods/ib_hash.h" // ForgetRange: a whole-buffer copy replaces the mesh hashes inside it
+#include "../hooks/resource_tracker.h" // ForgetMeshesAt: a whole-buffer copy replaces the meshes inside it
 #include "../mods/mod_set.h"
 #include "../instrumentation/removal_pin.h"
 #include "../instrumentation/profiler.h"
@@ -43,7 +43,7 @@ void TexOnDestroyed(uint64_t res)
 bool on_update_texture_region(
     device*, const subresource_data& data, resource dest, uint32_t dest_subresource, const subresource_box* box)
 {
-    if (g_addon.disabled) return false;
+    if (!g_addon.RecordsContent()) return false;
     ModSetScope set_scope(nullptr);
     if (dest.handle != 0 && !box)
         g_tex_dhash.FromData(
@@ -81,7 +81,7 @@ bool on_copy_texture_region(command_list* cl, resource source, uint32_t src_sub,
     resource dest, uint32_t dest_subresource, const subresource_box* dst_box, reshade::api::filter_mode)
 {
     PROF(PROF_CopyTexRegion);
-    if (g_addon.disabled) return false;
+    if (!g_addon.RecordsContent()) return false;
     if (source.handle && dest.handle && !src_box && !dst_box)
         g_tex_dhash.Copy(source.handle, src_sub, dest.handle, dest_subresource);
     else
@@ -171,11 +171,11 @@ bool on_copy_resource(command_list* cl, resource source, resource dest)
     if (dest.handle) {
         auto* d = reinterpret_cast<ID3D12Resource*>(dest.handle);
         if (const uint64_t va = d->GetGPUVirtualAddress()) {
-            IbHash::ForgetRange(va, d->GetDesc().Width);
+            ForgetMeshesAt(va, d->GetDesc().Width, "the game copied a whole buffer there");
             return false;
         }
     }
-    if (g_addon.disabled) return false;
+    if (!g_addon.RecordsContent()) return false;
     if (dest.handle && source.handle) g_tex_dhash.CopyAll(source.handle, dest.handle);
     if (g_tex_rules.Ready() && source.handle && dest.handle) { // lineage for whole-resource copies too
         ModSetScope set_scope(cl);
@@ -195,7 +195,7 @@ bool on_copy_buffer_to_texture(command_list* cl, resource source, uint64_t sourc
     uint32_t /*slice_height*/, resource dest, uint32_t dest_subresource, const subresource_box* dst_box)
 {
     PROF(PROF_CopyBufToTex);
-    if (g_addon.disabled) return false;
+    if (!g_addon.RecordsContent()) return false;
     if (!dest.handle || !cl) return false;
     ModSetScope set_scope(cl);
 

@@ -12,7 +12,7 @@
 #include "../instrumentation/hot_path.h"
 #include "../instrumentation/morph_dump.h"
 #include "../instrumentation/profiler.h"
-#include "../mods/character_recognition.h" // ForgetCharMeshVb0 / IbAnchorForget -- what is learned inside a buffer
+#include "../mods/character_recognition.h" // ForgetAddresses -- what is learned inside a buffer
 #include "../mods/component_table.h"
 #include "../mods/game_cb_reader.h"
 #include "../mods/mod_set.h"
@@ -208,7 +208,7 @@ void on_barrier(command_list* cmd_list, uint32_t count, const resource* res,
 
 bool on_create_resource(device*, resource_desc& desc, subresource_data*, resource_usage)
 {
-    if (g_addon.is_dx12 && !g_addon.disabled && desc.type == resource_type::buffer &&
+    if (g_addon.is_dx12 && g_addon.RecordsContent() && desc.type == resource_type::buffer &&
         (desc.usage & resource_usage::unordered_access) != resource_usage::unordered_access) {
         const uint64_t sz = desc.buffer.size;
         if (sz && sz <= 0xFFFFFFFFull) {
@@ -263,10 +263,16 @@ void on_init_resource(
                         tw, th, desc.texture.levels, tf, (int)(init_data != nullptr));
             }
         }
-        if (init_data && init_data[0].data && res.handle && !g_addon.disabled)
+        if (init_data && init_data[0].data && res.handle && g_addon.RecordsContent())
             g_tex_upload.HashFromUpload(reinterpret_cast<ID3D12Resource*>(res.handle),
                 (const uint8_t*)init_data[0].data, init_data[0].row_pitch);
     }
+}
+
+void ForgetMeshesAt(uint64_t va, uint64_t bytes, const char* why)
+{
+    g_recognition.ForgetAddresses(va, bytes, why);
+    IbHash::ForgetRange(va, bytes);
 }
 
 bool on_copy_buffer_region(command_list*, resource, uint64_t, resource dest, uint64_t dest_offset, uint64_t size)
@@ -274,8 +280,7 @@ bool on_copy_buffer_region(command_list*, resource, uint64_t, resource dest, uin
     PROF(PROF_CopyBufRegion);
     if (!dest.handle || !size) return false;
     if (const uint64_t va = reinterpret_cast<ID3D12Resource*>(dest.handle)->GetGPUVirtualAddress())
-        IbHash::ForgetRange(
-            va + dest_offset, size); // a mesh streamed over this region replaces the hashes taken inside it
+        ForgetMeshesAt(va + dest_offset, size, "the game copied other data there");
     return false;
 }
 
@@ -286,9 +291,7 @@ void on_destroy_resource(device*, resource res)
     uint32_t gone_bytes = 0;
     // Recorded BEFORE it is forgotten: this is the only moment the handle is known to have been ours.
     if (g_resources.Forget(res.handle, &gone_va, &gone_bytes)) MorphDump::NoteResourceErased(res.handle);
-    g_recognition.ForgetCharMeshVb0(gone_va, gone_bytes); // a learned character VB0 dies with its buffer
-    IbHash::ForgetRange(gone_va, gone_bytes); // and so do the mesh hashes taken inside it
-    g_recognition.IbAnchorForget(gone_va, gone_bytes); // and the index-buffer anchor learned inside it
+    ForgetMeshesAt(gone_va, gone_bytes, "the buffer is destroyed");
     g_rt_rings.ForgetRange(gone_va, gone_bytes); // and the RT skin rings inside it
     if (gone_va && gone_bytes) g_recognition.ForgetSkinOutRange(gone_va, gone_bytes); // and the skin-cache outputs
     g_resources.ForgetTexture(res.handle);

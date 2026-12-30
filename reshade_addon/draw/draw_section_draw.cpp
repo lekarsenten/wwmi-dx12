@@ -7,6 +7,7 @@
 #include "../mods/character_recognition.h"
 #include "../instrumentation/occlusion_probe.h"
 #include "../instrumentation/diag_arms.h"
+#include "../instrumentation/skel_capture.h"
 #include "../instrumentation/gpu_timer.h"
 #include "../mods/component_table.h"
 #include "../mods/game_cb_reader.h"
@@ -570,6 +571,15 @@ void SectionDrawIndexed(ComponentRun& run, uint32_t c, uint32_t s2, uint32_t b2)
                 wc ? (int)wc->index : -1, (unsigned long long)mark_ps, (unsigned long long)vs_hash,
                 (unsigned long long)(uintptr_t)rfxp_pso, c);
             RemovalPin::Mark(d3d12_cl, mark);
+        }
+        if (g_skel_capture.On()) {
+            SkelCaptureDraw d;
+            d.dm = dm;
+            d.comp = wc ? (int)wc->index : -1;
+            d.first = s2;
+            d.count = c;
+            d.vs = vs_hash;
+            g_skel_capture.NoteDraw(d3d12_cl, &run, run.ns, d, { dc.b4_cb.res, dc.b4_cb.va }, { dc.b3_cb.res, dc.b3_cb.va });
         }
 #endif
         d3d12_cl->DrawIndexedInstanced(c, 1, s2, 0, first_instance);

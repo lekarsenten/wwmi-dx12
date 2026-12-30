@@ -44,10 +44,10 @@ void DrawMorphDumpPanel()
     ImGui::Separator();
     ImGui::TextColored({ 0, 1, 1, 1 }, "Command Pipe:");
     {
-        static bool s_pipe = false;
+        bool pipe = DebugPipe::Listening();
         if (NCheckbox("K7",
                 "Take commands from tools\\debug_pipe\\pipe.py: they read and change the game's state while this is on",
-                &s_pipe))
-            DebugPipe::SetListening(s_pipe);
+                &pipe))
+            DebugPipe::SetListening(pipe);
     }
 }

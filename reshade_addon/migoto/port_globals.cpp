@@ -96,31 +96,32 @@ void LogOverlay(LogLevel level, const char* fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    char buf[2048];
-    _vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, ap);
+    std::string text = logger::vformat(fmt, ap);
     va_end(ap);
     // Trailing newlines are theirs; our logger adds its own.
-    for (int i = (int)strnlen(buf, sizeof(buf)) - 1; i >= 0 && (buf[i] == '\n' || buf[i] == '\r'); --i)
-        buf[i] = '\0';
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
     if (level == LOG_DIRE || level == LOG_WARNING || level == LOG_WARNING_MONOSPACE)
-        logger::write("migoto: %s", buf);
+        logger::write("migoto: %s", text.c_str());
     else
-        logger::info("migoto: %s", buf);
+        logger::info("migoto: %s", text.c_str());
 }
 
 void LogOverlayW(LogLevel level, const wchar_t* fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    wchar_t wbuf[2048];
-    _vsnwprintf_s(wbuf, _countof(wbuf), _TRUNCATE, fmt, ap);
+    va_list count;
+    va_copy(count, ap);
+    const int n = _vscwprintf(fmt, count);
+    va_end(count);
+    std::wstring text((size_t)(n > 0 ? n : 0), L'\0');
+    if (n > 0) _vsnwprintf_s(text.data(), text.size() + 1, _TRUNCATE, fmt, ap);
     va_end(ap);
-    for (int i = (int)wcsnlen(wbuf, _countof(wbuf)) - 1; i >= 0 && (wbuf[i] == L'\n' || wbuf[i] == L'\r'); --i)
-        wbuf[i] = L'\0';
+    while (!text.empty() && (text.back() == L'\n' || text.back() == L'\r')) text.pop_back();
     if (level == LOG_DIRE || level == LOG_WARNING || level == LOG_WARNING_MONOSPACE)
-        logger::write("migoto: %S", wbuf);
+        logger::write("migoto: %S", text.c_str());
     else
-        logger::info("migoto: %S", wbuf);
+        logger::info("migoto: %S", text.c_str());
 }
 
 std::map<std::wstring, ShaderRegexGroup> shader_regex_groups;

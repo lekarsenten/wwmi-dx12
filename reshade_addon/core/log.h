@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <chrono>
+#include <cstdarg>
 #include <cstdio>
 #include <ctime>
 #include <locale.h>
@@ -28,6 +29,7 @@ inline void set_build_id(const char* id)
 }
 
 _locale_t utf8_locale();
+std::string vformat(const char* fmt, va_list args); // the whole text, however long
 
 void write(_Printf_format_string_ const char* fmt, ...); // level 1: errors / warnings / must-know events
 void info(_Printf_format_string_ const char* fmt, ...); // level 2

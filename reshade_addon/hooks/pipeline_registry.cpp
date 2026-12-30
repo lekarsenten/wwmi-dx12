@@ -204,7 +204,8 @@ bool PipelineRegistry::Facts::operator==(const Facts& o) const
             memcmp(a.kind, b.kind, sizeof a.kind) == 0;
     };
     return same_srv(ps_srv, o.ps_srv) && same_srv(vs_srv, o.vs_srv) && vs_cb == o.vs_cb && ps_cb == o.ps_cb &&
-        ps_srv_ok == o.ps_srv_ok && vs_srv_ok == o.vs_srv_ok && vs_cb_ok == o.vs_cb_ok && ps_cb_ok == o.ps_cb_ok;
+        ps_lamps == o.ps_lamps && ps_srv_ok == o.ps_srv_ok && vs_srv_ok == o.vs_srv_ok && vs_cb_ok == o.vs_cb_ok &&
+        ps_cb_ok == o.ps_cb_ok;
 }
 
 uint64_t PipelineRegistry::Facts::Hash() const
@@ -224,6 +225,7 @@ uint64_t PipelineRegistry::Facts::Hash() const
         mix(c->all.size());
         for (const CbSizes::One& b : c->all) mix(((uint64_t)b.reg << 32) | b.bytes);
     }
+    mix((uint64_t)ps_lamps);
     mix((uint64_t)ps_srv_ok | ((uint64_t)vs_srv_ok << 1) | ((uint64_t)vs_cb_ok << 2) | ((uint64_t)ps_cb_ok << 3));
     return h;
 }
@@ -277,6 +279,12 @@ const CbSizes* PipelineRegistry::Cbuffers(uint64_t pso, char stage)
     if (!f) return nullptr;
     if (stage == 'p') return f->ps_cb_ok ? &f->ps_cb : nullptr;
     return f->vs_cb_ok ? &f->vs_cb : nullptr;
+}
+
+LampRead PipelineRegistry::PsLamps(uint64_t pso)
+{
+    const Facts* f = FactsOf(pso);
+    return f ? f->ps_lamps : LampRead::None;
 }
 
 PipelineHookStats PipelineRegistry::TakeStats()
@@ -527,6 +535,11 @@ void PipelineRegistry::Register(device* dev, pipeline_layout layout, uint32_t su
                 if (c.space == 0) by_reg.Set(c.reg, c.bytes);
         facts.ps_cb_ok = ok;
         if (ok) facts.ps_cb = by_reg;
+        for (const DxilCbuf& c : cbs) {
+            if (c.type == "DeferredLightUniforms") facts.ps_lamps = LampRead::One;
+            if (c.type == "hostlayout.ForwardLightData" && facts.ps_lamps == LampRead::None)
+                facts.ps_lamps = LampRead::All;
+        }
     }
     if (Slot* s = slots_.Get(pipeline.handle)) s->facts.store(Intern(facts), std::memory_order_release);
 

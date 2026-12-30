@@ -6,6 +6,7 @@ constexpr int kTexGameShareMax = 80;
 constexpr int kWeatherTransitionMin = 1;
 constexpr int kWeatherTransitionMax = 180;
 constexpr int kWeatherTransitionDefault = 60;
+constexpr int kCharLightsStrengthMax = 300;
 
 struct AddonSettings {
     bool decensor = false;
@@ -14,6 +15,8 @@ struct AddonSettings {
     bool match_weather = false; // A27: matcap mods show in rain and in water only (rabbitfx/weather_follow.h)
     int weather_transition_s = kWeatherTransitionDefault; // A28
     bool shader_regex = false; // A29: mods' [ShaderRegex*] groups applied (rabbitfx/regex_shaders.h)
+    bool char_lights = false; // A48: the scenery's lamps light characters too (draw/char_lights.h)
+    int char_lights_strength = 100; // A49: percent
     bool background_loading = true; // A12: mod textures load, and changed shaders build, off the engine lock; vanilla until in
     bool texlod_resemblance = true; // A13 / ini lod_resemblance: look-alike LOD matches applied (always learned)
     bool texlod_cache =

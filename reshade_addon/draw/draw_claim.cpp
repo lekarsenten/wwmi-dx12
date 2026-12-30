@@ -107,15 +107,38 @@ bool RunDrawShaderOverrides(const DrawArgs& da, std::optional<PortApi::EngineSco
     return false;
 }
 
-uint32_t DrawMesh::DrawnHash(const DrawArgs& da)
+// The bound shape-key stream has one entry per vertex of the mesh it belongs to. It is this mesh's when the next stream
+// starts where that many vertices of the first one end: the game lays a mesh's streams out one after the other, each
+// from a 256-byte boundary. A binding left over from another mesh does not fit.
+static uint32_t ToldVertexCount(const CmdState& st)
+{
+    const VertexBind& keys = st.vb[6];
+    if (!keys.stride || keys.size != keys.res_width || keys.size % keys.stride) return 0;
+    const uint32_t vertices = keys.size / keys.stride;
+    const uint64_t first_ends = st.vb[0].va + (((uint64_t)vertices * st.vb[0].stride + 255) & ~255ull);
+    return vertices && st.vb[0].va && st.vb[1].va == first_ends ? vertices : 0;
+}
+
+const MeshHashes& DrawMesh::Hashes(const DrawArgs& da)
 {
     Bound(da.cmd_list);
-    if (!Complete()) return 0;
-    if (hashed) return hash;
-    hash = IbHash::Lookup(ib, (uint32_t)(ib_va - ib->GetGPUVirtualAddress()), (da.first_index + da.index_count) * idx_bytes,
-        idx_bytes, vb, (uint32_t)(vb_va - vb->GetGPUVirtualAddress()), vb_stride, /*grow*/ true);
+    if (hashed || !Complete()) return hashes;
+    const uint32_t ib_off = (uint32_t)(ib_va - ib->GetGPUVirtualAddress());
+    const uint32_t ib_bytes = (da.first_index + da.index_count) * idx_bytes;
+    const uint32_t vb_off = (uint32_t)(vb_va - vb->GetGPUVirtualAddress());
+    hashes.drawn = IbHash::Lookup(ib, ib_off, ib_bytes, idx_bytes, vb, vb_off, vb_stride, /*grow*/ true);
+    const uint32_t vertices = IbHash::VertexCount(vb_va, ToldVertexCount(g_command_lists.Gfx(da.cmd_list)));
+    if (vertices)
+        hashes.whole = IbHash::Lookup(ib, ib_off, ib_bytes, idx_bytes, vb, vb_off, vb_stride, /*grow*/ false, vertices);
+    hashes.counted = vertices != 0;
     hashed = true;
-    return hash;
+#ifdef WWMI_DEBUG
+    if (g_debug && hashes.whole && hashes.drawn && hashes.whole != hashes.drawn &&
+        DiagOnce("MESH-WHOLE", (int)(hashes.whole ^ hashes.drawn)))
+        logger::report("MESH-WHOLE vb0=%llx: %08x over all %u vertices, %08x over the parts drawn so far",
+            (unsigned long long)vb_va, hashes.whole, vertices, hashes.drawn);
+#endif
+    return hashes;
 }
 
 uint32_t DrawMesh::HashTo(uint32_t index_end) const
@@ -125,9 +148,19 @@ uint32_t DrawMesh::HashTo(uint32_t index_end) const
         (uint32_t)(vb_va - vb->GetGPUVirtualAddress()), vb_stride);
 }
 
-static int PickSharedRangeSlot(
-    command_list* cmd_list, DrawMesh& mesh, uint32_t first_index, uint32_t index_count, int dflt)
+bool DrawMesh::Is(const DrawArgs& da, uint32_t ini_hash, uint32_t index_end, uint32_t* got)
 {
+    Bound(da.cmd_list);
+    const uint32_t declared = HashTo(index_end);
+    if (got) *got = declared;
+    return ini_hash && (declared == ini_hash || Hashes(da).Named([&](uint32_t h) { return h == ini_hash; }));
+}
+
+static int PickSharedRangeSlot(const DrawArgs& da, DrawMesh& mesh, int dflt)
+{
+    command_list* const cmd_list = da.cmd_list;
+    const uint32_t first_index = da.first_index;
+    const uint32_t index_count = da.index_count;
     const std::vector<int>* sh = Comps().SharedSlots(first_index, index_count);
     if (!sh) return dflt;
     const std::vector<int>& cands = *sh;
@@ -142,7 +175,7 @@ static int PickSharedRangeSlot(
         const WwmiMod::Component* wc = Mods().Comp(md, Comps().At(s).comp_idx);
         if (!wc || !wc->ib_hash) continue;
         const uint32_t max_end = Mods().IndexEnd(md, wc->ib_hash);
-        if (max_end && bound.HashTo(max_end) == wc->ib_hash) {
+        if (max_end && mesh.Is(da, wc->ib_hash, max_end)) {
             if (g_debug && DiagChanged("SHAREDRANGE", (int)(first_index ^ index_count), (unsigned long long)s))
                 logger::write(
                     "SHAREDRANGE first=%u count=%u: %zu mods declare this range; the index buffer names mod %d comp %d",
@@ -261,8 +294,9 @@ bool RunSmallMeshOverrides(const DrawArgs& da)
     if (refused && sightings) SmallMeshSeen(da, vbr, vbva, vstride, vsize, refused, 0);
 #endif
     if (refused) return false;
-    const uint32_t ib_off = (uint32_t)(ibva - ibr->GetGPUVirtualAddress()) + da.first_index * idxb;
-    const uint32_t got = IbHash::LookupSmall(ibr, ib_off, da.index_count * idxb, idxb, vbr, (uint32_t)vb_off, vstride);
+    const uint32_t ib_off = (uint32_t)(ibva - ibr->GetGPUVirtualAddress());
+    const uint32_t ib_end = (da.first_index + da.index_count) * idxb;
+    const uint32_t got = IbHash::LookupSmall(ibr, ib_off, ib_end, idxb, vbr, (uint32_t)vb_off, vstride);
 #ifdef WWMI_DEBUG
     if (sightings) SmallMeshSeen(da, vbr, vbva, vstride, vsize, got ? "hash" : "pending or not hashed", got);
 #endif
@@ -300,7 +334,7 @@ std::optional<bool> ClaimDraw(DrawContext& ctx)
     const CmdRT& draw_rt = da.draw_rt;
     if (Comps().Loaded() && g_draw_toggles.merged_bone_cb) {
         int mc_slot = Comps().SlotOf(first_index, index_count);
-        if (mc_slot >= 0) mc_slot = PickSharedRangeSlot(cmd_list, ctx.mesh, first_index, index_count, mc_slot);
+        if (mc_slot >= 0) mc_slot = PickSharedRangeSlot(da, ctx.mesh, mc_slot);
         const bool skip_any = g_recognition.SkipVbHashAny();
         const bool model_any = g_recognition.ModelHashAny();
         const bool hash_it = g_debug || g_draw_toggles.ibhash_suppress || skip_any || model_any;
@@ -331,15 +365,21 @@ std::optional<bool> ClaimDraw(DrawContext& ctx)
                     const uint32_t ib_bytes =
                         (first_index + index_count) * mesh.idx_bytes; // drawn extent (single-section LOD = full LOD IB)
                     const uint32_t vstride = mesh.vb_stride;
-                    uint32_t got = ctx.mesh.DrawnHash(da);
-                    if (got && model_any) g_recognition.NoteModelDrawn(got);
+                    const MeshHashes& seen = ctx.mesh.Hashes(da);
+                    if (model_any)
+                        for (const uint32_t h : { seen.whole, seen.drawn })
+                            if (h) g_recognition.NoteModelDrawn(h);
                     thread_local uint32_t t_skip_gen = 0;
                     thread_local std::shared_ptr<const std::unordered_set<uint32_t>> t_skip;
                     const std::unordered_set<uint32_t>* skip_vbhash = nullptr;
-                    if (got && skip_any) {
+                    if (seen.Best() && skip_any) {
                         if (g_recognition.SkipVbHashGen() != t_skip_gen) t_skip = g_recognition.SkipVbHashes(&t_skip_gen);
                         skip_vbhash = t_skip.get();
                     }
+                    const uint32_t named = seen.Named([&](uint32_t h) {
+                        return (skip_vbhash && skip_vbhash->count(h)) || Comps().SlotOfIbHash(h) >= 0;
+                    });
+                    const uint32_t got = named ? named : seen.Best();
                     if (g_debug && skip_any &&
                         DiagOnce("SKIPONLY-SEEN", (int)((first_index * 31u + index_count) ^ (got ? 0x40000000u : 0u))))
                         logger::report(
@@ -484,10 +524,7 @@ std::optional<bool> ClaimDraw(DrawContext& ctx)
                     ib_expect = wc2->ib_hash;
                     const uint32_t max_end = Mods().IndexEnd(md, wc2->ib_hash);
                     const DrawMesh& bound = ctx.mesh.Bound(cmd_list);
-                    if (bound.Complete() && max_end) {
-                        ib_got = bound.HashTo(max_end);
-                        char_ib = (ib_got == wc2->ib_hash);
-                    }
+                    if (bound.Complete() && max_end) char_ib = ctx.mesh.Is(da, wc2->ib_hash, max_end, &ib_got);
                 }
             }
             bool char_tex = false;

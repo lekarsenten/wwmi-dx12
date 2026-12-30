@@ -1,8 +1,11 @@
 #include "pso_variant.h"
+#include "lamp_dxil.h"
 #include "mod_pso_worker.h"
 #include "pso_clone.h"
+#include "rfx_dxil.h"
 #include "rfx_patched_ps.h"
 #include "rfx_toggles.h"
+#include "../addon/addon.h"
 #include "../addon/settings.h"
 #include "../draw/game_vs_draw.h"
 #include "../core/log.h"
@@ -613,8 +616,69 @@ ID3D12PipelineState* PsoVariantCache::ModShaders(device* dev, uint64_t src_pso, 
     return variant;
 }
 
+void PsoVariantCache::BuildLamps(device* dev, uint64_t src_pso, uint64_t ticket, PsoClone& clone)
+{
+    const auto shader = [&](pipeline_subobject_type stage) {
+        const int at = FindSubobject(clone.subs, stage);
+        return at < 0 || !clone.subs[at].count ? nullptr : static_cast<const shader_desc*>(clone.subs[at].data);
+    };
+    const shader_desc* const ps = shader(pipeline_subobject_type::pixel_shader);
+    const shader_desc* const vs = shader(pipeline_subobject_type::vertex_shader);
+    LampDxil lamp;
+    uint64_t ps_hash = 0;
+    pipeline made = { 0 };
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!ps || !vs) {
+        lamp.why = "no clone of its shaders";
+    } else {
+        ps_hash = HashShader(ps->code, ps->code_size);
+        if (RfxDxilInit((g_addon.cso_dir + L"\\dxc").c_str(), lamp.why) &&
+            LampDxilPatch(ps->code, ps->code_size, vs->code, vs->code_size, lamp)) {
+            const CodeBlob code = std::make_shared<const std::vector<uint8_t>>(std::move(lamp.code));
+            shader_desc with{};
+            SwapPixelShader(clone.subs, code, with);
+            if (!dev->create_pipeline(clone.layout, (uint32_t)clone.subs.size(), clone.subs.data(), &made))
+                lamp.why = "the pipeline was not created";
+        }
+    }
+    logger::report("CHARLIGHTS: ps=%016llx %s: %s (%.0f ms)", (unsigned long long)ps_hash,
+        made.handle ? "lights characters" : "stays the game's", lamp.why.c_str(), logger::ms_since(t0));
+    if (!made.handle) return;
+    {
+        std::lock_guard l(lamp_mutex_);
+        const auto it = lamps_.find(src_pso);
+        if (it != lamps_.end() && it->second.ticket == ticket) {
+            it->second.made = { reinterpret_cast<ID3D12PipelineState*>(made.handle), lamp.view_bytes, lamp.row };
+            return;
+        }
+    }
+    dev->destroy_pipeline(made); // its source is gone
+}
+
+LampVariant PsoVariantCache::Lamps(device* dev, uint64_t src_pso)
+{
+    uint64_t ticket = 0;
+    {
+        std::lock_guard l(lamp_mutex_);
+        const auto [it, first] = lamps_.try_emplace(src_pso);
+        if (!first) return it->second.made;
+        ticket = it->second.ticket = ++lamp_tickets_;
+    }
+    auto clone = std::make_shared<PsoClone>();
+    if (!g_pso_clones.DeepCopy(src_pso, *clone)) clone->subs.clear();
+    g_mod_pso_worker.Do([this, dev, src_pso, ticket, clone] { BuildLamps(dev, src_pso, ticket, *clone); });
+    return {};
+}
+
 void PsoVariantCache::ForgetSource(uint64_t src_pso, std::vector<ID3D12PipelineState*>& dead)
 {
+    {
+        std::lock_guard l(lamp_mutex_);
+        if (const auto it = lamps_.find(src_pso); it != lamps_.end()) {
+            if (it->second.made.pso) dead.push_back(it->second.made.pso);
+            lamps_.erase(it);
+        }
+    }
     {
         std::lock_guard l(blend_mutex_);
         blend_miss_logged_.erase(src_pso);

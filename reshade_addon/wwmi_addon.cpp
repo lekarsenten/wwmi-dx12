@@ -203,11 +203,11 @@ static bool on_draw_indexed_guarded(command_list* cmd_list, uint32_t index_count
 {
     WWMI_GUARD_BEGIN("on_draw_indexed")
     return on_draw_indexed_body(cmd_list, index_count, instance_count, first_index, vertex_offset, first_instance) ||
-        HideOutlineDraw(cmd_list)
+        HideOutlineDraw(cmd_list) ||
 #ifdef WWMI_DEBUG
-        || HideVsSetDraw(cmd_list)
+        HideVsSetDraw(cmd_list) ||
 #endif
-        ;
+        DrawGameVariant(cmd_list, index_count, instance_count, first_index, vertex_offset, first_instance);
     WWMI_GUARD_END(false) // false = let the game draw its own geometry for this call
 }
 
@@ -392,6 +392,7 @@ static void ActivateD3D12()
     if (g_addon.crash_handler) CrashHandler::Install(); // the last-chance filter is the optional part
     SetupDirectories();
     RegisterEvents();
+    DebugPipe::SetListening(true); // K7
     ::logger::write("Init: D3D12 device -- events + overlay registered");
 }
 
@@ -535,12 +536,13 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE)
     ::logger::write(
         "Config: decensor=%d hide_uid=%d hide_char_outlines=%d lod_resemblance=%d lod_cache=%d seed_retractions=%d "
         "buffers_in_vram=%d tex_mod_budget=%s tex_distance=%d shapekey_game_batches=%d texture_filters=%d "
-        "workers_low_priority=%d shader_regex=%d",
+        "workers_low_priority=%d shader_regex=%d char_lights=%d",
         (int)g_settings.decensor, (int)g_settings.hide_uid, (int)g_settings.hide_char_outlines,
         (int)g_settings.texlod_resemblance, (int)g_settings.texlod_cache, (int)g_settings.seed_retractions,
         (int)MigotoPort::g_buffers_in_vram,
         TexBudgetName(g_settings.tex_mod_budget), (int)g_settings.tex_distance, (int)g_sk_toggles.game_batches,
-        (int)g_tex_toggles.dhash_filters, (int)g_settings.workers_low_priority, (int)g_settings.shader_regex);
+        (int)g_tex_toggles.dhash_filters, (int)g_settings.workers_low_priority, (int)g_settings.shader_regex,
+        (int)g_settings.char_lights);
     g_tex_defer.Start();
     if (g_settings.dx12_debug_layer) EnableDebugLayer();
     ::logger::write("Config: debug=%d (diagnostics %s)", g_settings.debug, g_debug ? "ON" : "off");

@@ -332,7 +332,8 @@ static void PushGameBindings(ComponentRun& run)
     PortApi::PushGameConstantBuffer('v', 3, dc.b3_cb.res, dc.b3_cb.va, w3, 0, w3 != kNotSkeletonWidth && cb_exact(3));
     {
         const RootCbvBind obj = ObjectCbOf(cmd_list);
-        if (obj.res && obj.va) PortApi::PushGameConstantBuffer('v', 2, obj.res, obj.va, kDx11ObjectCbByteWidth);
+        if (obj.res && obj.va)
+            PortApi::PushGameConstantBuffer('v', 2, obj.res, obj.va, kDx11ObjectCbByteWidth, 0, false, true);
     }
 
     if (g_draw_toggles.push_game_vb) {
@@ -648,7 +649,8 @@ bool DrawComponent(DrawContext& ctx, int dm, const WwmiMod::Component* wc)
         if (sk_copy) {
             const RootCbvBind obj = ObjectCbOf(cmd_list);
             if (obj.res && obj.va)
-                PortApi::PushGameConstantBuffer('v', 2, obj.res, obj.va, kDx11ObjectCbByteWidth, sk_copy);
+                PortApi::PushGameConstantBuffer(
+                    'v', 2, obj.res, obj.va, kDx11ObjectCbByteWidth, sk_copy, false, true);
             if (logger::enabled(1) && DiagOnce("OBJCB-COPY", CompKey(dm, (int)sk_copy)))
                 logger::write("OBJCB-COPY mod=%d skeleton #%u: vs-cb2 is published through this copy's own wrapper, "
                               "so `@vs-cb2` names the copy",

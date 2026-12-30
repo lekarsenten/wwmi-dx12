@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -33,7 +34,9 @@ public:
     bool CharMeshOrigin(uint64_t vb0, CharVbOrigin* out);
     bool IsCharMeshVb0(uint64_t vb0);
     void NoteCharMeshVb0(uint64_t vb0, const CharVbOrigin& origin);
-    void ForgetCharMeshVb0(uint64_t va, uint64_t bytes);
+    // The game freed that memory or put other data there: no address learned inside it (a character's mesh, its LODs, an
+    // anchored index buffer) names anything any more.
+    void ForgetAddresses(uint64_t va, uint64_t bytes, const char* why);
     bool AnyCharMesh();
     size_t CharMeshCount();
     // f(va, const CharVbOrigin&) under the lock; true from f stops the walk.
@@ -44,7 +47,7 @@ public:
             if (f(kv.first, kv.second)) break;
     }
 
-    // The frame's character skeleton CONTENT hashes, and the LOD mesh buffers drawn under one (persistent).
+    // The frame's character skeleton CONTENT hashes, and the LOD mesh buffers drawn under one, until their memory goes.
     bool InFrameSkel(uint32_t hash);
     void NoteFrameSkel(uint32_t hash);
     bool IsCharLodVb0(uint64_t vb0);
@@ -53,7 +56,6 @@ public:
     // INDEX-BUFFER ANCHOR: an index buffer carrying a mod's complete declared component set is that mod's.
     bool IbAnchorNoteAndAsk(uint64_t ib_va, uint64_t ib_bytes, int mod_id, int comp_idx,
         bool content_proven); // ib_bytes: the IB's extent
-    void IbAnchorForget(uint64_t va, uint64_t bytes);
     bool IbAnchorResolve(uint64_t index_va, uint32_t index_bytes, int* mod_id, uint64_t* ib_base_va);
     bool IbAnchorJustLearned(uint64_t index_va); // this is the first frame its draws are claimed
 
@@ -130,13 +132,16 @@ private:
     struct PerSet;
     CompSet ModDeclaredComps(int mod_id);
 
+    void NoteLearned(uint64_t va); // before the address goes into one of the three
+    std::atomic<uint64_t> learned_lo_{ ~0ull }; // every address learned lies in [lo, hi): most of the game's copies do not
+    std::atomic<uint64_t> learned_hi_{ 0 };
     std::mutex char_mesh_mutex_;
-    std::unordered_map<uint64_t, CharVbOrigin> char_mesh_vb0_;
+    std::map<uint64_t, CharVbOrigin> char_mesh_vb0_; // ordered, as the two below: an address range erases in one step
     std::mutex char_skel_mutex_; // frame_skel_ and char_lod_vb0_
     std::unordered_set<uint32_t> frame_skel_;
-    std::unordered_set<uint64_t> char_lod_vb0_;
+    std::set<uint64_t> char_lod_vb0_;
     std::mutex ib_anchor_mutex_; // ib_ev_ and ib_anchor_
-    std::map<uint64_t, IbEvidence> ib_ev_; // ordered, so IbAnchorForget can erase an address range
+    std::map<uint64_t, IbEvidence> ib_ev_;
     std::map<uint64_t, IbAnchorRec> ib_anchor_;
     std::mutex claimed_ibhash_mutex_;
     std::unordered_set<uint32_t> claimed_ibhash_;

@@ -56,7 +56,7 @@ public:
     SlotCache mSlotCache; // theirs, over MigotoPort::Context(): emptied when a run ends
     HRESULT ComputeDHash(ID3D11Texture2D* texture, UINT mipLevel, DXGI_FORMAT srvFormat, uint64_t& outHash);
 
-    ID3D11Buffer* GetReadbackBuffer(UINT /*size*/) { return nullptr; }
+    ID3D11Buffer* GetReadbackBuffer(UINT size);
 
     unsigned long long mDrawPipeline = 0;
     HackerInputLayout* mOverrideInputLayout = nullptr;

@@ -8,6 +8,7 @@
 #include "../mods/game_cb_reader.h"
 #include "../instrumentation/draw_dump_publish.h"
 #include "draw_context.h"
+#include "draw_hook.h"
 #include "draw_parts.h"
 #include "draw_inject.h"
 #include "DrawCallInfo.h"
@@ -173,9 +174,11 @@ bool InjectClaimedDraw(DrawContext& ctx)
             PublishGameDrawForDumpEnd();
         };
         report_to_dump(index_count, first_index, instance_count ? instance_count : 1);
-        d3d12_cl->DrawIndexedInstanced(
-            index_count, instance_count ? instance_count : 1, first_index, vertex_offset, first_instance);
-        RemovalPin::Ours(d3d12_cl, "mod-draw");
+        const uint32_t instances = instance_count ? instance_count : 1;
+        if (!DrawGameVariant(cmd_list, index_count, instances, first_index, vertex_offset, first_instance)) {
+            d3d12_cl->DrawIndexedInstanced(index_count, instances, first_index, vertex_offset, first_instance);
+            RemovalPin::Ours(d3d12_cl, "mod-draw");
+        }
         g_draw_stats.last_replace_hash = vs_hash;
         g_draw_stats.last_replace_ib_count = index_count;
         ++g_draw_stats.draw_replace_count;

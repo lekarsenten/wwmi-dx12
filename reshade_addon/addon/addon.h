@@ -23,6 +23,9 @@ struct Addon {
     bool is_dx12 = false; // set once in on_init_device; every hook that assumes a D3D12 device gates on it
     bool capture_mode = false; // Numpad 0 (present_engine.cpp): the capture hotkeys are live only while set
 
+    // What the game hands over once (a texture's bytes) is recorded while the user has the add-on off, too.
+    bool RecordsContent() const { return !disabled || !(rt_blocked || faulted); }
+
 #ifdef WWMI_DEBUG
     std::wstring LogsDir() const; // <data_dir>\logs, made when missing; empty while data_dir is
 #endif

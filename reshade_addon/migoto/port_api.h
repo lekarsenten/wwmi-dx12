@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -202,8 +203,9 @@ void GetIniParams(float* out_rgba, int texels);
 bool GetIniParam(unsigned texel, float out_rgba[4]);
 
 // exact_width: dx11_byte_width is the buffer's real size, not a stand-in (see WrapResource::exact_width).
+// one_object: the game has one lasting buffer here on DX11, so `@vs-cbN` stays the same even while an ini holds it.
 void PushGameConstantBuffer(char stage, unsigned slot, ID3D12Resource* res, unsigned long long gpu_va,
-    unsigned dx11_byte_width, unsigned copy = 0, bool exact_width = false);
+    unsigned dx11_byte_width, unsigned copy = 0, bool exact_width = false, bool one_object = false);
 
 void PushGameConstantBufferRecord(
     char stage, unsigned slot, ID3D12Resource* res, unsigned long long gpu_va, unsigned dx11_byte_width);
@@ -214,9 +216,19 @@ int PushGameTexture(char stage, unsigned slot, ID3D12Resource* res, unsigned con
 void UnpushGameTexture(char stage, unsigned slot);
 // A game buffer read through an SRV at <stage>-tN, as a D3D11 buffer view; res null clears it while it is ours.
 int PushGameBufferSrv(char stage, unsigned slot, ID3D12Resource* res, unsigned long long gpu_va, unsigned byte_width);
-// <stage>-tN / cs-uN hold a bind that is not one of the game's published above (an ini bind).
-bool PipeStateSrvHeld(char stage, unsigned slot);
-bool PipeStateComputeUavHeld(unsigned slot);
+// Every compute register emptied for a dump of the game's own call, which on DX11 replaces what an ini left there; the
+// binds come back when this goes. Whatever is published in between has to be cleared first.
+class ComputeBindsAside {
+public:
+    ComputeBindsAside();
+    ~ComputeBindsAside();
+    ComputeBindsAside(const ComputeBindsAside&) = delete;
+    ComputeBindsAside& operator=(const ComputeBindsAside&) = delete;
+
+private:
+    struct Binds;
+    std::unique_ptr<Binds> binds_;
+};
 // Some [TextureOverride] section is keyed on this hash (true before the first parse).
 bool TextureHashHasSections(uint32_t hash);
 

@@ -170,6 +170,11 @@ void FrameStepper::OnPresent(command_queue* queue, swapchain* sc)
     VerboseTick();
     if (g_addon.disabled) {
         g_watchdogs.StallTick(GameFocused());
+        if (g_addon.RecordsContent()) {
+            std::lock_guard frame_lock(g_engine_frame.Mutex());
+            ModSetStepScope set_scope;
+            g_tex_readback.Drain();
+        }
         DrainModSets();
         return;
     }

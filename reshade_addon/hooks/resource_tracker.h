@@ -65,5 +65,7 @@ void on_init_resource(reshade::api::device* device, const reshade::api::resource
     const reshade::api::subresource_data* initial_data, reshade::api::resource_usage initial_state,
     reshade::api::resource res);
 void on_destroy_resource(reshade::api::device* device, reshade::api::resource res);
+// Game memory freed or given other data: every answer about a mesh kept by an address inside it goes, in one place.
+void ForgetMeshesAt(uint64_t va, uint64_t bytes, const char* why);
 bool on_copy_buffer_region(reshade::api::command_list*, reshade::api::resource source, uint64_t source_offset,
     reshade::api::resource dest, uint64_t dest_offset, uint64_t size);

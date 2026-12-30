@@ -21,6 +21,7 @@
 #include "draw_parts.h"
 #include "draw_toggles.h"
 #include "game_vs_draw.h"
+#include "root_cbs.h"
 #include "../hooks/command_list_registry.h"
 #include "../hooks/stamp_ledger.h"
 #include "../instrumentation/diag_gate.h"
@@ -289,6 +290,41 @@ bool GameVertexRegisters(void* user, std::vector<MigotoPort::GameRegister>& out)
 void InheritGameBindings(PortApi::DrawListScope& scope, reshade::api::command_list* cmd_list)
 {
     scope.Inherit(InheritGameDescriptor, InheritGameTexture, GamePipelineWith, GameVertexRegisters, cmd_list);
+}
+
+uint32_t DeclaredCbBytes(reshade::api::command_list* cmd_list, char stage, uint64_t va)
+{
+    const CbSizes* const declared = g_pipelines.Cbuffers(g_command_lists.Gfx(cmd_list).gfx_pso, stage);
+    if (!declared || !va) return 0;
+    const CmdRootArgs& g = g_command_lists.GfxRoot(cmd_list);
+    uint32_t most = 0;
+    for (unsigned reg = 0; reg < MigotoPort::kMaxCB; ++reg) {
+        const uint32_t bytes = (*declared)[reg];
+        if (bytes <= most) continue;
+        const RegBind rb = GameRegister(g, stage, 'b', reg);
+        if (rb.param < 64 && !rb.is_table && g.kind[rb.param] == CmdRootArgs::kCbv && g.value[rb.param] == va) most = bytes;
+    }
+    return most;
+}
+
+RootCbSwap::RootCbSwap(reshade::api::command_list* cmd_list, ID3D12GraphicsCommandList* cl, const CbSwap& swap)
+    : cmd_list_(cmd_list),
+      cl_(cl),
+      swap_(swap)
+{
+    if (swap_) Bind(swap_.by);
+}
+
+RootCbSwap::~RootCbSwap()
+{
+    if (swap_) Bind(swap_.of);
+}
+
+void RootCbSwap::Bind(uint64_t va) const
+{
+    const CmdRootArgs& g = g_command_lists.GfxRoot(cmd_list_);
+    for (UINT p = 0; p < 64; ++p)
+        if (g.kind[p] == CmdRootArgs::kCbv && g.value[p] == swap_.of) cl_->SetGraphicsRootConstantBufferView(p, va);
 }
 
 #ifdef WWMI_DEBUG

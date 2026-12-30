@@ -26,3 +26,8 @@ uint64_t DrawVsOrPso(reshade::api::command_list* cmd_list);
 bool HideVsSetDraw(reshade::api::command_list* cmd_list);
 std::string HideVsSetCommand(const std::vector<std::string>& args);
 #endif
+
+// The game's own draw with one of our variants of its shader, where a setting asks for one; true = drawn here. Asked
+// wherever a draw stays the game's: when no mod took it, and when a mod's section ran on it and drew nothing.
+bool DrawGameVariant(reshade::api::command_list* cmd_list, uint32_t index_count, uint32_t instance_count,
+    uint32_t first_index, int32_t vertex_offset, uint32_t first_instance);

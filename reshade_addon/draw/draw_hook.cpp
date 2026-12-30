@@ -2,6 +2,7 @@
 // See draw_hook.h.
 #include "../addon_common.h"
 #include "draw_hook.h"
+#include "char_lights.h"
 #include "../mods/character_recognition.h"
 #include "../mods/component_table.h"
 #include "../mods/game_cb_reader.h"
@@ -240,4 +241,10 @@ bool on_draw_indexed_body(command_list* cmd_list, uint32_t index_count, uint32_t
     StampClaimedTextures(ctx);
 
     return InjectClaimedDraw(ctx);
+}
+
+bool DrawGameVariant(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
+    int32_t vertex_offset, uint32_t first_instance)
+{
+    return g_char_lights.Draw(cmd_list, index_count, instance_count, first_index, vertex_offset, first_instance);
 }

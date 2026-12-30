@@ -17,6 +17,7 @@
 #include "../core/log.h"
 #include "../core/fnv.h"
 #include "../instrumentation/removal_pin.h" // the per-list tally of what this file records (REMOVAL-PIN)
+#include "../instrumentation/skel_capture.h"
 #include "../instrumentation/gpu_timer.h" // GPU ms of what this file records (performance monitor)
 #include "../instrumentation/diag_gate.h"
 #include "../core/d3d12_buffer.h"
@@ -968,6 +969,9 @@ D3D12_GPU_VIRTUAL_ADDRESS StaticCbSnapshot(
             pool, (unsigned long long)(kCbSnapshotBytes / 1024));
     OwnedTransition(cl, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
     cl->CopyBufferRegion(snap, 0, src, src_off, bytes);
+#ifdef WWMI_DEBUG
+    g_skel_capture.NoteCopy(cl, src, src_off, bytes, snap->GetGPUVirtualAddress());
+#endif
     TransitionBarrier(cl, snap, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
     ProfGpuWork(PGW_ShimCopy, bytes);
     RemovalPin::Ours(cl, "port-cb-snapshot");

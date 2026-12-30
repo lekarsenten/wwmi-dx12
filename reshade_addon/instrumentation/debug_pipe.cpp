@@ -5,6 +5,7 @@
 #include "../migoto/port_api.h"
 #include "../migoto/dx12_bridge.h" // DumpDir
 #include "../migoto/dx12_pipeline.h" // SetGameVsDrawMode
+#include "../draw/char_lights.h"
 #include "../draw/draw_parts.h" // SmallMeshReport
 #include "../draw/draw_sectex.h" // g_tex_draw_watch
 #include "../draw/draw_hook.h"
@@ -17,6 +18,7 @@
 #include "../hud/outline_hide.h"
 #include "../rabbitfx/regex_patch.h"
 #include "opacity_watch.h"
+#include "skel_capture.h"
 #include "diag_gate.h"
 #include "watchdogs.h"
 #include "../textures/tex_dhash_table.h"
@@ -138,12 +140,17 @@ const char* const kHelp =
     "probes [frames]      arms the one-shot log probes (as J1 does) for that many frames (1200); probes off\n"
     "regexpatch           code-changing [ShaderRegex*] groups: pixel shaders planned, patched and failed per group, "
     "the first failure\n"
+    "lamps                A48: how often the game's lamps were drawn so that they light characters\n"
+    "lamps on|off         the switch\n"
+    "lamps brightness <percent>  A49\n"
     "removedevice         removes the D3D12 device on purpose: the game ends, the log gets the removal report\n"
 #ifdef WWMI_DEBUG
     "hidevs <vs> [vs...]  drops the game's own draws, indirect ones too, with those vertex shaders (a mod's stay); "
     "hidevs: how many and the draws dropped; hidevs off\n"
     "skrec <frames> <mod> records each draw the skeleton-copy matcher (B20, B27) gets for mods whose namespace "
     "contains <mod>; skrec: saves it to the dump folder's pipe\\ once done; skrec off\n"
+    "skelcap <frames> <mod> records what the draws of mods whose namespace contains <mod> read: the finished skeletons, "
+    "the game's bones, samples of the positions (about 3 MB a frame); skelcap: saves it once done; skelcap off\n"
 #endif
     ;
 
@@ -267,6 +274,7 @@ std::string Execute(const std::string& line)
     if (c == "csruns" && w.size() <= 2)
         return g_dispatch_watch.Command(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "hidevs") return HideVsSetCommand(std::vector<std::string>(w.begin() + 1, w.end()));
+    if (c == "skelcap" && w.size() <= 3) return g_skel_capture.Command(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "skrec" && w.size() <= 3) return g_skel_copies.RecordCommand(std::vector<std::string>(w.begin() + 1, w.end()));
 #endif
     if (c == "shader" && w.size() == 2) return DumpShader(w[1]);
@@ -288,6 +296,7 @@ std::string Execute(const std::string& line)
         return g_tex_pipe_alias.Command(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "alias" && w.size() <= 3) return ShaderAliasCommand(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "cbrows" && w.size() <= 5) return g_cb_rows.Command(std::vector<std::string>(w.begin() + 1, w.end()));
+    if (c == "lamps" && w.size() <= 3) return g_char_lights.Command(std::vector<std::string>(w.begin() + 1, w.end()));
     if (c == "removedevice" && w.size() == 1) return g_watchdogs.RemoveForTest();
     if (c == "opacity" && w.size() <= 2)
         return g_opacity_watch.Command(std::vector<std::string>(w.begin() + 1, w.end()));

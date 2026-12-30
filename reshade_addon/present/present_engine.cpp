@@ -31,6 +31,7 @@
 #include "../textures/tex_slot_log.h"
 #include "../migoto/dx12_pipeline.h"
 #include "../migoto/port_api.h"
+#include "../migoto/store_readback.h"
 #include "../mods/skeleton_dump.h"
 #include "../instrumentation/profiler.h"
 #include "../instrumentation/perf_monitor.h"
@@ -392,6 +393,7 @@ void EngineFrame::PresentPasses(Frame& f, std::vector<ChainProf>& cp)
                 const_cast<void*>(g_frames.claim_exec_queue.load(std::memory_order_relaxed))),
             reinterpret_cast<ID3D12CommandQueue*>(g_frames.present_queue.load(std::memory_order_relaxed)) };
         GpuProgressTick((ID3D12Device*)f.sc->get_device()->get_native(), qs, 3);
+        MigotoPort::g_store_readback.Tick();
         g_game_residency.Sweep(g_addon.d3d12_device);
     }
 #ifdef WWMI_DEBUG

@@ -510,30 +510,46 @@ bool OverlayPanel::DrawMaster()
         }
         if (clear_requested_) ImGui::TextColored({ 1, 1, 0, 1 }, "Caches clear at the next launch.");
     }
-    if (ImGui::CollapsingHeader("Beta features", 0)) {
-        if (NCheckbox("A27", "Matcap mods follow rain and water", &g_settings.match_weather))
-            g_settings.Save(L"match_weather", g_settings.match_weather);
-        NHint("Matcap mods (oil, wet looks) show in rain and in water, and fade out after.");
-        if (g_settings.match_weather) {
-            if (NSliderInt("A28", "Weather transition", &g_settings.weather_transition_s, kWeatherTransitionMin,
-                    kWeatherTransitionMax, "%d s", true))
-                g_settings.Save(L"weather_transition", g_settings.weather_transition_s);
-            NHint("How long the look takes to come with rain and to go after rain or water.");
-#ifdef WWMI_DEBUG
-            static const char* const kCause[] = { "off", "no matcap mod drawn yet", "water seen", "rain on a character",
-                "no rain on a character, no water" };
-            ImGui::Text("  Now: %s; look at %d%%; last shader %016llx; drop batches %.2f", kCause[(int)g_weather.Now()],
-                (int)(g_weather.Wet() * 100.f + 0.5f), (unsigned long long)g_weather.LastShader(),
-                g_weather.DropGroups());
-#endif
-        }
-        if (NCheckbox("A29", "Mods that change game shaders (ShaderRegex)", &g_settings.shader_regex)) {
-            g_settings.Save(L"shader_regex", g_settings.shader_regex);
-            PortApi::EnableShaderRegex(g_settings.shader_regex);
-        }
-        NHint("In progress: turn it on at your own risk. Applies mods that change the game's own shaders. "
-              "Can cost some FPS.");
+    ImGui::SeparatorText("Beta features");
+    ImGui::Indent();
+    if (NCheckbox("A48", "Local character lighting", &g_settings.char_lights))
+        g_settings.Save(L"char_lights", g_settings.char_lights);
+    NHint("Lamps, lanterns and fires light characters as they light the scenery around them; the game leaves "
+          "characters out. Ray tracing is not needed.");
+    if (g_settings.char_lights) {
+        ImGui::Indent();
+        if (NSliderInt("A49", "Local lighting brightness", &g_settings.char_lights_strength, 0, kCharLightsStrengthMax,
+                "%d%%", true))
+            g_settings.Save(L"char_lights_strength", g_settings.char_lights_strength);
+        ImGui::Unindent();
     }
+    ImGui::SeparatorText("Others");
+    if (NCheckbox("A27", "Matcap mods follow rain and water", &g_settings.match_weather))
+        g_settings.Save(L"match_weather", g_settings.match_weather);
+    NHint("Matcap mods (oil, wet looks) show in rain and in water, and fade out after.");
+    if (g_settings.match_weather) {
+        ImGui::Indent();
+        if (NSliderInt("A28", "Weather transition", &g_settings.weather_transition_s, kWeatherTransitionMin,
+                kWeatherTransitionMax, "%d s", true))
+            g_settings.Save(L"weather_transition", g_settings.weather_transition_s);
+        NHint("How long the look takes to come with rain and to go after rain or water.");
+#ifdef WWMI_DEBUG
+        static const char* const kCause[] = { "off", "no matcap mod drawn yet", "water seen", "rain on a character",
+            "no rain on a character, no water" };
+        ImGui::Text("  Now: %s; look at %d%%; last shader %016llx; drop batches %.2f", kCause[(int)g_weather.Now()],
+            (int)(g_weather.Wet() * 100.f + 0.5f), (unsigned long long)g_weather.LastShader(),
+            g_weather.DropGroups());
+#endif
+        ImGui::Unindent();
+    }
+    if (NCheckbox("A29", "Mods that change game shaders (ShaderRegex)", &g_settings.shader_regex)) {
+        g_settings.Save(L"shader_regex", g_settings.shader_regex);
+        PortApi::EnableShaderRegex(g_settings.shader_regex);
+    }
+    NHint("In progress: turn it on at your own risk. Applies mods that change the game's own shaders. "
+          "Can cost some FPS.");
+    ImGui::Unindent();
+    ImGui::Separator();
     if (NCheckbox("A26", "Take back wrong texture matches named by the addon's update", &g_settings.seed_retractions))
         g_settings.Save(L"seed_retractions", g_settings.seed_retractions);
     NHint("Off: at the next game start the texture match cache goes back to how it was before they were taken back.");

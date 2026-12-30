@@ -59,9 +59,22 @@ struct BoneRoots {
     }
 };
 
-// The index buffer and first vertex buffer bound at this draw, and the mesh hash over its drawn index extent, each
-// asked once. A section run before the claim may rebind them: every ask compares with the registry and starts over
-// when they differ.
+// One mesh's hashes, 0 = pending or not known. DX11 hashes all of a mesh's vertices; ours reach only as far as its draws
+// do until a draw tells how many there are.
+struct MeshHashes {
+    uint32_t whole = 0; // over all of its vertices
+    uint32_t drawn = 0; // over those its draws reached so far
+    bool counted = false; // how many it has is known: whole is there or on its way
+    uint32_t Best() const { return whole ? whole : drawn; }
+    template <class F> uint32_t Named(F&& named) const // the one named(hash) accepts, 0 = neither
+    {
+        if (whole && named(whole)) return whole;
+        return drawn && named(drawn) ? drawn : 0;
+    }
+};
+
+// The index buffer and first vertex buffer bound at this draw, and the mesh's hashes, each asked once. A section run
+// before the claim may rebind them: every ask compares with the registry and starts over when they differ.
 struct DrawMesh {
     ID3D12Resource* ib = nullptr;
     uint64_t ib_va = 0;
@@ -70,7 +83,7 @@ struct DrawMesh {
     uint64_t vb_va = 0;
     uint32_t vb_stride = 0;
     bool hashed = false;
-    uint32_t hash = 0;
+    MeshHashes hashes;
     const DrawMesh& Bound(reshade::api::command_list* cl)
     {
         const CmdState& st = g_command_lists.Gfx(cl);
@@ -85,11 +98,15 @@ struct DrawMesh {
         vb_va = st.vb[0].va;
         vb_stride = st.vb[0].stride;
         hashed = false;
+        hashes = {};
         return *this;
     }
     bool Complete() const { return ib && vb && vb_stride; }
-    uint32_t DrawnHash(const DrawArgs& da); // widening IbHash::Lookup over first_index + index_count; 0 = pending
+    const MeshHashes& Hashes(const DrawArgs& da);
     uint32_t HashTo(uint32_t index_end) const; // IbHash::Lookup over a component's declared extent; after Bound
+    // An ini's hash= names this mesh: by the hash over the extent the ini declares (the game may leave the mesh's last
+    // part undrawn) or by one of Hashes (the ini may leave it out). got: the declared one, 0 = pending.
+    bool Is(const DrawArgs& da, uint32_t ini_hash, uint32_t index_end, uint32_t* got = nullptr);
 };
 
 // A character's mesh or one skinned like it: its pipeline takes bone indices, or its vertex buffer lies in the

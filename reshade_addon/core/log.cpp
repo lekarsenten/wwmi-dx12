@@ -1,4 +1,5 @@
 #include "log.h"
+#include <new>
 #include <string>
 #include <atomic>
 #include <unordered_map>
@@ -124,6 +125,38 @@ bool unlimited()
     return g_unlimited.load(std::memory_order_relaxed);
 }
 
+std::string vformat(const char* fmt, va_list args)
+{
+    va_list count;
+    va_copy(count, args);
+    const int n = _vscprintf_l(fmt, utf8_locale(), count);
+    va_end(count);
+    if (n <= 0) return {};
+    std::string text((size_t)n, '\0');
+    _vsnprintf_s_l(text.data(), text.size() + 1, _TRUNCATE, fmt, utf8_locale(), args);
+    return text;
+}
+
+static void write_text(const char* fmt, va_list args)
+{
+    char buf[4096];
+    va_list again;
+    va_copy(again, args);
+    const int n = _vsnprintf_s_l(buf, sizeof(buf), _TRUNCATE, fmt, utf8_locale(), args);
+    if (n >= 0) {
+        fwrite(buf, 1, (size_t)n, g_log_file);
+    } else {
+        std::string whole;
+        try {
+            whole = vformat(fmt, again);
+        } catch (const std::bad_alloc&) {
+        }
+        if (whole.empty()) whole.assign(buf, strnlen(buf, sizeof(buf) - 1)); // no memory for it: what fitted
+        fwrite(whole.data(), 1, whole.size(), g_log_file);
+    }
+    va_end(again);
+}
+
 static void vwrite(const char* fmt, va_list args, bool limited = true)
 {
     if (!g_log_file) return;
@@ -154,10 +187,7 @@ static void vwrite(const char* fmt, va_list args, bool limited = true)
     SYSTEMTIME t;
     GetLocalTime(&t);
     fprintf(g_log_file, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
-    char buf[4096];
-    int n = _vsnprintf_s_l(buf, sizeof(buf), _TRUNCATE, fmt, utf8_locale(), args);
-    if (n < 0) n = (int)strnlen(buf, sizeof(buf) - 1); // truncated: emit what fitted
-    fwrite(buf, 1, (size_t)n, g_log_file);
+    write_text(fmt, args);
     if (dropped) fprintf(g_log_file, " [+%u not shown]", dropped);
     fputc('\n', g_log_file);
     if (notice)
