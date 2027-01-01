@@ -170,10 +170,7 @@ bool on_copy_resource(command_list* cl, resource source, resource dest)
 {
     if (dest.handle) {
         auto* d = reinterpret_cast<ID3D12Resource*>(dest.handle);
-        if (const uint64_t va = d->GetGPUVirtualAddress()) {
-            ForgetMeshesAt(va, d->GetDesc().Width, "the game copied a whole buffer there");
-            return false;
-        }
+        if (d->GetGPUVirtualAddress()) return on_copy_buffer_region(cl, source, 0, dest, 0, d->GetDesc().Width);
     }
     if (!g_addon.RecordsContent()) return false;
     if (dest.handle && source.handle) g_tex_dhash.CopyAll(source.handle, dest.handle);

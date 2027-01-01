@@ -562,10 +562,14 @@ void Transition(ID3D12GraphicsCommandList* cl, WrapResource* r, D3D12_RESOURCE_S
 {
     if (!cl || !r || !r->dx12) return;
 
-    if (r->dim == D3D11_RESOURCE_DIMENSION_BUFFER && OwnedBuffer(r->dx12)) {
-        OwnedTransition(cl, r->dx12, to);
-        r->state = to;
-        return;
+    if (r->dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
+        const auto& bridge = GetDx12Bridge();
+        if (bridge.cl == cl && bridge.buffers) bridge.buffers->Hold(r->dx12);
+        if (OwnedBuffer(r->dx12)) {
+            OwnedTransition(cl, r->dx12, to);
+            r->state = to;
+            return;
+        }
     }
 
     const bool owed = g_owed_uav.Take(cl, r->dx12);
@@ -967,6 +971,11 @@ D3D12_GPU_VIRTUAL_ADDRESS StaticCbSnapshot(
     if (pool && g_cb_snap_logged.fetch_add(1, std::memory_order_relaxed) < 16)
         logger::write("CBSNAP: %zu snapshot buffer(s) of %llu KB -- a static root CBV of the game reads one of ours",
             pool, (unsigned long long)(kCbSnapshotBytes / 1024));
+    const auto& bridge = GetDx12Bridge();
+    if (bridge.cl == cl && bridge.buffers) {
+        bridge.buffers->Hold(src);
+        bridge.buffers->Hold(snap);
+    }
     OwnedTransition(cl, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
     cl->CopyBufferRegion(snap, 0, src, src_off, bytes);
 #ifdef WWMI_DEBUG

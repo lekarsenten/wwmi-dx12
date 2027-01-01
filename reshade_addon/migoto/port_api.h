@@ -16,6 +16,8 @@
 class FrameAnalysisContext;
 struct ID3D11Resource;
 struct RegexBody;
+class RecordingBuffers;
+
 namespace MigotoPort {
 struct ModPipeline;
 struct GameRegister;
@@ -28,12 +30,14 @@ void SaveSettingsOnExit();
 
 void SetFrameContext(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12CommandQueue* queue, unsigned rt_width,
     unsigned rt_height, DXGI_FORMAT rt_format, DXGI_FORMAT ds_format, ID3D12Resource* back_buffer,
-    D3D12_RESOURCE_STATES back_buffer_state, void (*restore_game_state)(void*), void* restore_user = nullptr);
+    D3D12_RESOURCE_STATES back_buffer_state, void (*restore_game_state)(void*), void* restore_user = nullptr,
+    RecordingBuffers* buffers = nullptr);
 void SetGameWindow(void* hwnd);
 
 class DrawListScope {
 public:
-    DrawListScope(ID3D12GraphicsCommandList* cl, void (*restore_game_state)(void*), void* restore_user,
+    DrawListScope(ID3D12GraphicsCommandList* cl, RecordingBuffers& buffers,
+        void (*restore_game_state)(void*), void* restore_user,
         int (*vs_cb_root)(void*, unsigned) = nullptr, void* vs_cb_root_user = nullptr);
     ~DrawListScope();
     // The formats of the game's bound targets, which a section's draw with no target of its own draws into.

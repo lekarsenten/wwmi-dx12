@@ -233,6 +233,7 @@ void on_reset_command_list(command_list* cmd_list)
 #ifdef WWMI_DEBUG
         b->cmp_put_back = false;
 #endif
+        b->buffers.Retire();
         b->mod_pins.Reset(g_mod_sets);
     }
     if (!g_hooks_toggles.cmd_reset_clears) return;
@@ -248,14 +249,26 @@ void on_reset_command_list(command_list* cmd_list)
 
 void on_destroy_command_list(command_list* cmd_list)
 {
-    if (CmdBlock* const b = g_command_lists.Block(cmd_list)) b->mod_pins.Reset(g_mod_sets);
+    if (CmdBlock* const block = g_command_lists.Block(cmd_list)) {
+        block->buffers.Retire();
+        block->mod_pins.Reset(g_mod_sets);
+    }
+}
+
+void on_execute_secondary_command_list(command_list* parent, command_list* child)
+{
+    if (!parent || !child || parent == child) return;
+    g_command_lists.Block(parent)->buffers.Include(g_command_lists.Block(child)->buffers);
 }
 
 void on_execute_command_list(command_queue* queue, command_list* cl)
 {
     PROF(PROF_CmdExecute);
     if (!cl) return;
-    if (CmdBlock* const pins = g_command_lists.Block(cl)) pins->mod_pins.Executed(g_mod_sets, GpuStamp());
+    if (CmdBlock* const pins = g_command_lists.Block(cl)) {
+        if (queue) pins->buffers.Executed(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()));
+        pins->mod_pins.Executed(g_mod_sets, GpuStamp());
+    }
     const void* native = (const void*)cl->get_native();
     if (g_command_lists.DrewThisRecording(cl)) {
         g_frames.game_frame_submitted.store(true, std::memory_order_relaxed);
@@ -319,6 +332,7 @@ void on_execute_command_list(command_queue* queue, command_list* cl)
     if (queue) {
         auto* nl = reinterpret_cast<ID3D12CommandList*>(cl->get_native());
         auto* nq = reinterpret_cast<ID3D12CommandQueue*>(queue->get_native());
+        BufferHistory::Submitted(g_command_lists.Block(cl)->buffers, native, nq);
         RemovalPin::OnExecute(g_addon.d3d12_device, nq, native, nl ? (int)nl->GetType() : -1,
             nq ? (int)nq->GetDesc().Type : -1, "ExecuteCommandLists");
     }

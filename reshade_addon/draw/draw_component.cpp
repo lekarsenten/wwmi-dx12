@@ -235,6 +235,7 @@ static void EnterSectionScopes(ComponentRun& run, SectionScopes& sc)
     if (g_draw_toggles.port_draw_list)
         sc.list.emplace(
             ctx.args.d3d12_cl,
+            g_command_lists.Block(ctx.args.cmd_list)->buffers,
             [](void* u) {
                 auto* r = static_cast<PortRestore*>(u);
                 if (r->pso) r->cl->SetPipelineState(r->pso);
@@ -407,14 +408,15 @@ static void BindRelocatedBuffers(ComponentRun& run, ID3D12Resource* sk_inst)
     const int dm = run.dm;
     const WwmiMod::Component* const wc = run.wc;
     PROF(PROF_CS_Reloc);
-    if (!d3d12_cl) return;
+    if (!d3d12_cl || !cmd_list) return;
+    auto& block = *g_command_lists.Block(cmd_list);
     uint64_t gva[8] = {};
     uint32_t gstr[8] = {};
     ID3D12Resource* gres[8] = {};
     uint32_t ifmt = 0;
     ID3D12Resource* ires = nullptr;
     {
-        auto const& gs = g_command_lists.Gfx(cmd_list);
+        const auto& gs = block.gfx;
         for (unsigned q = 0; q < 8; ++q) {
             gva[q] = gs.vb[q].va;
             gstr[q] = gs.vb[q].stride;
@@ -440,7 +442,7 @@ static void BindRelocatedBuffers(ComponentRun& run, ID3D12Resource* sk_inst)
     bool v6_xit = false;
     for (unsigned q = 0; q < 8; ++q) {
         RelocBuf rb{};
-        if (!gstr[q] || !g_buffer_reloc.Resolve(gres[q], &rb)) {
+        if (!gstr[q] || !g_buffer_reloc.Resolve(gres[q], &rb, &block.buffers)) {
             if (q == 6) v6 = gstr[q] ? 0 : 3;
             continue;
         }
@@ -485,7 +487,7 @@ static void BindRelocatedBuffers(ComponentRun& run, ID3D12Resource* sk_inst)
         }
     }
     RelocBuf rb{};
-    if (ires && ifmt && ctx.save_ib_set && g_buffer_reloc.Resolve(ires, &rb)) {
+    if (ires && ifmt && ctx.save_ib_set && g_buffer_reloc.Resolve(ires, &rb, &block.buffers)) {
         xit_in(rb.res, D3D12_RESOURCE_STATE_INDEX_BUFFER);
         D3D12_INDEX_BUFFER_VIEW ni{ rb.va, (UINT)rb.bytes, ifmt == 2 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT };
         RemovalPin::Refs(d3d12_cl, rb.res, "relocated index buffer");

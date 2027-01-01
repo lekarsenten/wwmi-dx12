@@ -48,6 +48,7 @@ const Dx12Bridge& GetDx12Bridge()
                           "published by thread %lu -- handing it no list instead",
                 n, tid, (void*)view.cl, view.owner_tid);
         view.cl = nullptr;
+        view.buffers = nullptr;
     }
     return view;
 }

@@ -76,13 +76,18 @@ void on_bind_vertex_buffers(command_list* cmd_list, uint32_t first, uint32_t cou
 {
     if (g_addon.disabled) return;
     PROF(PROF_BindVB);
-    auto& state = g_command_lists.Gfx(cmd_list);
+    auto* block = g_command_lists.Block(cmd_list);
+    if (!block) return;
+    auto& state = block->gfx;
     const uint32_t n = first < 16 ? std::min<uint32_t>(count, 16 - first) : 0;
     for (uint32_t i = 0; i < n; ++i) {
-        if (buffers[i].handle == 0) continue;
+        state.vb[first + i] = {};
+        if (!buffers || buffers[i].handle == 0) continue;
         ID3D12Resource* d3d12_res = reinterpret_cast<ID3D12Resource*>(buffers[i].handle);
         const uint64_t off = offsets ? offsets[i] : 0;
         const UINT64 width = d3d12_res->GetDesc().Width;
+        if (off >= width) continue;
+        block->buffers.Hold(d3d12_res);
         state.vb[first + i] = {
             .va = d3d12_res->GetGPUVirtualAddress() + off,
             .size = (width > off) ? (uint32_t)(width - off) : 0u,
@@ -98,18 +103,21 @@ void on_bind_index_buffer(command_list* cmd_list, resource buffer, uint64_t offs
 {
     if (g_addon.disabled) return;
     PROF(PROF_BindIB);
-    auto& state = g_command_lists.Gfx(cmd_list);
+    auto* block = g_command_lists.Block(cmd_list);
+    if (!block) return;
+    auto& state = block->gfx;
+    state.ib = {};
     if (buffer.handle != 0) {
         auto* d3d12_res = reinterpret_cast<ID3D12Resource*>(buffer.handle);
+        const UINT64 width = d3d12_res->GetDesc().Width;
+        if (offset >= width || (index_size != 2 && index_size != 4)) return;
+        block->buffers.Hold(d3d12_res);
         state.ib = {
             .va = d3d12_res->GetGPUVirtualAddress() + offset,
-            .size = (uint32_t)d3d12_res->GetDesc().Width - (uint32_t)offset,
+            .size = (uint32_t)(width - offset),
             .index_bytes = index_size, // 2 or 4
             .res = d3d12_res,
         };
-    } else {
-        state.ib.va = 0;
-        state.ib.res = nullptr;
     }
 }
 
@@ -351,6 +359,7 @@ void on_push_descriptors(command_list* cmd_list, shader_stage stages, pipeline_l
         const auto* ranges = static_cast<const buffer_range*>(update.descriptors);
         if (ranges[0].buffer.handle != 0) {
             auto* d3d12_res = reinterpret_cast<ID3D12Resource*>(ranges[0].buffer.handle);
+            g_command_lists.Block(cmd_list)->buffers.Hold(d3d12_res);
             uint64_t va = d3d12_res->GetGPUVirtualAddress() + ranges[0].offset;
             uint64_t bytes = ranges[0].size;
             if (bytes == UINT64_MAX) {

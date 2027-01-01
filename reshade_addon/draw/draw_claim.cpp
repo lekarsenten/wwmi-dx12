@@ -75,7 +75,7 @@ bool RunDrawShaderOverrides(const DrawArgs& da, std::optional<PortApi::EngineSco
             }
             PortApi::SetBoundShader('g', gs_ini);
             if (g_draw_toggles.port_draw_list) {
-                on_list.emplace(da.d3d12_cl, RestoreOverrideDraw, cmd_list);
+                on_list.emplace(da.d3d12_cl, g_command_lists.Block(cmd_list)->buffers, RestoreOverrideDraw, cmd_list);
                 InheritGameBindings(*on_list, cmd_list);
                 srv_gen0 = MigotoPort::SrvWriteGen();
                 reshade::api::device* const dev = cmd_list->get_device();

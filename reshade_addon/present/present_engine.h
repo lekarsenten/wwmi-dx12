@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <reshade.hpp>
+#include "../core/gpu_progress.h"
 
 // Their engine's frame: the load probe on a new parse, and [Present] run with a command list of ours that is
 // submitted on the game's queue.
@@ -24,6 +25,7 @@ private:
         static const UINT kRing = 3;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator> alloc[kRing];
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> cl;
+        RecordingBuffers buffers;
         Microsoft::WRL::ComPtr<ID3D12Fence> fence;
         HANDLE ev = nullptr;
         uint64_t counter = 0;

@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+class RecordingBuffers;
+
 namespace MigotoPort {
 
 // A list's own shaders at a draw in the game's state, and the state a [CustomShader] set around them; a null state
@@ -65,6 +67,7 @@ struct GameBindings {
 struct Dx12Bridge {
     ID3D12Device* device = nullptr;
     ID3D12GraphicsCommandList* cl = nullptr; // the game's current command list
+    RecordingBuffers* buffers = nullptr;
     ID3D12CommandQueue* queue = nullptr;
     unsigned rt_width = 0;
     unsigned rt_height = 0;

@@ -10,6 +10,88 @@
 #include <vector>
 #include "../addon/addon.h"
 #include "../core/gpu_progress.h"
+#include <array>
+
+namespace BufferHistory {
+namespace {
+struct Submission {
+    const void* list = nullptr;
+    const void* queue = nullptr;
+    uint64_t sequence = 0;
+};
+struct Release {
+    uint64_t handle, base, bytes;
+    ULONGLONG tick;
+    Submission last;
+};
+std::mutex mutex;
+std::array<Release, 4096> history{};
+std::array<std::pair<uint64_t, Submission>, 16384> recent{};
+uint64_t sequence = 0;
+size_t count = 0;
+
+// Direct-mapped: a collision drops the older submission. Released checks the full handle before using it.
+auto& Slot(uint64_t handle)
+{
+    return recent[(handle >> 4) % recent.size()];
+}
+}
+
+void Submitted(const RecordingBuffers& buffers, const void* list, const void* queue)
+{
+    if (!g_debug || buffers.Held().empty()) return;
+    std::lock_guard lock(mutex);
+    const Submission submission{ list, queue, ++sequence };
+    for (const auto& entry : buffers.Held()) {
+        const auto handle = reinterpret_cast<uint64_t>(entry.first);
+        Slot(handle) = { handle, submission };
+    }
+}
+
+void Released(uint64_t handle, uint64_t base, uint64_t bytes)
+{
+    if (!base || !bytes) return;
+    std::lock_guard lock(mutex);
+    auto& slot = Slot(handle);
+    Release& release = history[count++ % history.size()];
+    release = { handle, base, bytes, GetTickCount64(), {} };
+    if (slot.first == handle) {
+        release.last = slot.second;
+        slot = {};
+    }
+}
+
+void Report(uint64_t address)
+{
+    std::array<Release, 12> matches{};
+    size_t used = 0;
+    size_t retained = 0;
+    {
+        std::lock_guard lock(mutex);
+        retained = (std::min)(count, history.size());
+        for (size_t age = 0; address && age < retained && used < matches.size(); ++age) {
+            const auto& release = history[(count - age - 1) % history.size()];
+            if (address < release.base || address - release.base >= release.bytes) continue;
+            if (std::any_of(matches.begin(), matches.begin() + used,
+                    [&](const Release& prior) { return prior.handle == release.handle; })) continue;
+            matches[used++] = release;
+        }
+    }
+    if (!address) {
+        logger::report("  Buffer history: %zu releases retained, no fault address to match", retained);
+        return;
+    }
+    const auto now = GetTickCount64();
+    for (size_t index = 0; index < used; ++index) {
+        const auto& release = matches[index];
+        logger::report("  Buffer candidate: resource=%llx base=%llx bytes=%llu offset=%llx sinceDestruction=%llu ms",
+            release.handle, release.base, release.bytes, address - release.base, now - release.tick);
+        if (release.last.sequence)
+            logger::report("    Last observed buffer submission #%llu list=%p queue=%p",
+                release.last.sequence, release.last.list, release.last.queue);
+    }
+}
+}
 
 #ifdef WWMI_DEBUG
 namespace {

@@ -89,10 +89,17 @@ static void StopWorkers()
     g_tex_replace.Stop();
 }
 
+static void DrainRetiredBuffers()
+{
+    if (!DrainRecordingBuffers(2000))
+        logger::report("Buffer retirement timed out during shutdown, keeping outstanding GPU references");
+}
+
 static void on_destroy_device(device*)
 {
     g_watchdogs.Stop();
     StopWorkers();
+    DrainRetiredBuffers();
     PortApi::SaveSettingsOnExit();
 }
 
@@ -331,11 +338,14 @@ static void RegisterEvents()
     /* Same contract as the state query above: the addon owns g_buffer_reloc, the port leaf asks. */
     MigotoPort::g_query_reloc = [](unsigned long long res, unsigned long long* va, unsigned long long* bytes) -> bool {
         RelocBuf rb{};
-        if (!g_buffer_reloc.Resolve(reinterpret_cast<ID3D12Resource*>(res), &rb)) return false;
+        auto* buffers = MigotoPort::GetDx12Bridge().buffers;
+        if (!g_buffer_reloc.Resolve(reinterpret_cast<ID3D12Resource*>(res), &rb, buffers)) return false;
         if (va) *va = rb.va;
         if (bytes) *bytes = rb.bytes;
         return true;
     };
+    reshade::register_event<reshade::addon_event::execute_secondary_command_list>(
+        OWN_DEVICE(on_execute_secondary_command_list));
     reshade::register_event<reshade::addon_event::execute_command_list>(
         OWN_DEVICE(HP(execute_command_list))); // submission order vs record order
 
@@ -565,4 +575,5 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
     StopWorkers();
     CrashHandler::Uninstall(); // the process's previous filter comes back before this code is unmapped
     reshade::unregister_addon(addon_module);
+    DrainRetiredBuffers();
 }

@@ -176,12 +176,14 @@ void SaveSettingsOnExit()
 
 void SetFrameContext(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12CommandQueue* queue, unsigned rt_width,
     unsigned rt_height, DXGI_FORMAT rt_format, DXGI_FORMAT ds_format, ID3D12Resource* back_buffer,
-    D3D12_RESOURCE_STATES back_buffer_state, void (*restore_game_state)(void*), void* restore_user)
+    D3D12_RESOURCE_STATES back_buffer_state, void (*restore_game_state)(void*), void* restore_user,
+    RecordingBuffers* buffers)
 {
     MigotoPort::Dx12Bridge b;
     b.restore_user = restore_user;
     b.device = dev;
     b.cl = cl;
+    b.buffers = buffers;
     b.queue = queue;
     b.rt_width = rt_width;
     b.rt_height = rt_height;
@@ -220,11 +222,13 @@ unsigned BridgeStackDepth()
     return MigotoPort::BridgeDepth();
 }
 
-DrawListScope::DrawListScope(ID3D12GraphicsCommandList* cl, void (*restore_game_state)(void*), void* restore_user,
+DrawListScope::DrawListScope(ID3D12GraphicsCommandList* cl, RecordingBuffers& buffers,
+    void (*restore_game_state)(void*), void* restore_user,
     int (*vs_cb_root)(void*, unsigned), void* vs_cb_root_user)
 {
     MigotoPort::Dx12Bridge b = MigotoPort::GetDx12Bridge();
     b.cl = cl;
+    b.buffers = &buffers;
     b.restore_game_state = restore_game_state;
     b.restore_user = restore_user;
     b.vs_cb_root = vs_cb_root;
