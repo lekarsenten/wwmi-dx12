@@ -22,16 +22,18 @@ struct RelocBuf {
     uint64_t bytes = 0;
 };
 
+class RecordingBuffers;
+
 class BufferRelocator {
 public:
-    bool Resolve(ID3D12Resource* orig, RelocBuf* out);
+    bool Resolve(ID3D12Resource* orig, RelocBuf* out, RecordingBuffers* buffers = nullptr);
     void RememberOriginal(ID3D12Resource* relocated, unsigned original_bytes);
     void ForgetResource(uint64_t handle);
     // Was this buffer's size changed by us, and what was it born as?
     bool BirthBytes(uint64_t handle, unsigned* out);
     unsigned IdentityBytes(ID3D12Resource* res, unsigned current_bytes);
-    bool Ensure(reshade::api::command_list* cmd_list, ID3D12Resource* orig, unsigned orig_bytes, unsigned hash,
-        const BufResize& want, ID3D12Resource** out_res, uint64_t* out_va);
+    bool Ensure(reshade::api::command_list* cmd_list, RecordingBuffers& buffers, ID3D12Resource* orig,
+        unsigned orig_bytes, unsigned hash, const BufResize& want, ID3D12Resource** out_res, uint64_t* out_va);
     // Destroys retired replacements the GPU has passed. Once per present.
     void Sweep(reshade::api::device* dev);
     // The resizes the inis declare, by the hash their [TextureOverride] matches; refilled at every load.

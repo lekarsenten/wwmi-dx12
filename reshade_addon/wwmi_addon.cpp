@@ -331,11 +331,14 @@ static void RegisterEvents()
     /* Same contract as the state query above: the addon owns g_buffer_reloc, the port leaf asks. */
     MigotoPort::g_query_reloc = [](unsigned long long res, unsigned long long* va, unsigned long long* bytes) -> bool {
         RelocBuf rb{};
-        if (!g_buffer_reloc.Resolve(reinterpret_cast<ID3D12Resource*>(res), &rb)) return false;
+        auto* buffers = MigotoPort::GetDx12Bridge().buffers;
+        if (!g_buffer_reloc.Resolve(reinterpret_cast<ID3D12Resource*>(res), &rb, buffers)) return false;
         if (va) *va = rb.va;
         if (bytes) *bytes = rb.bytes;
         return true;
     };
+    reshade::register_event<reshade::addon_event::execute_secondary_command_list>(
+        OWN_DEVICE(on_execute_secondary_command_list));
     reshade::register_event<reshade::addon_event::execute_command_list>(
         OWN_DEVICE(HP(execute_command_list))); // submission order vs record order
 

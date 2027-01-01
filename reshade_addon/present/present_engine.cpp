@@ -80,6 +80,7 @@ ID3D12GraphicsCommandList* EngineFrame::Pass::Begin()
     }
     if (FAILED(alloc[slot]->Reset())) return nullptr;
     if (FAILED(cl->Reset(alloc[slot].Get(), nullptr))) return nullptr;
+    buffers.Retire();
     RemovalPin::OnReset(cl.Get()); // a native Reset: ReShade's reset_command_list does not fire for it
     MigotoPort::ListBuffersForget(cl.Get());
     HotPath::GpuOwnListBegin(cl.Get());
@@ -104,6 +105,7 @@ HRESULT EngineFrame::Pass::Submit(ID3D12CommandQueue* game_queue)
     RemovalPin::OnExecute(g_addon.d3d12_device, game_queue, cl.Get(), (int)D3D12_COMMAND_LIST_TYPE_DIRECT,
         (int)game_queue->GetDesc().Type, "present-pass submit");
     game_queue->ExecuteCommandLists(1, lists);
+    buffers.Executed(game_queue);
     slot_fence[slot] = ++counter;
     const HRESULT signal_hr = game_queue->Signal(fence.Get(), slot_fence[slot]);
     if (FAILED(signal_hr)) {
@@ -223,7 +225,7 @@ void EngineFrame::Redraw(command_queue* queue, swapchain* sc)
     auto* const q12 = (ID3D12CommandQueue*)queue->get_native();
     PortApi::SetFrameContext(dev12, present_cl, q12, (unsigned)rw, (unsigned)rh, DXGI_FORMAT_UNKNOWN,
         DXGI_FORMAT_UNKNOWN, (ID3D12Resource*)sc->get_current_back_buffer().handle, D3D12_RESOURCE_STATE_PRESENT,
-        nullptr);
+        nullptr, nullptr, &present_pass_.buffers);
     const unsigned long long own_draws_before = MigotoPort::OwnListDrawsIssued();
     PortApi::PresentRedraw();
     ID3D12CommandQueue* subq = q12;
@@ -281,7 +283,7 @@ void EngineFrame::BeginList(Frame& f)
             auto* dev12 = (ID3D12Device*)f.sc->get_device()->get_native();
             auto* q12 = (ID3D12CommandQueue*)f.queue->get_native();
             PortApi::SetFrameContext(dev12, f.cl, q12, (unsigned)f.rw, (unsigned)f.rh, DXGI_FORMAT_UNKNOWN,
-                DXGI_FORMAT_UNKNOWN, f.bb12, D3D12_RESOURCE_STATE_PRESENT, nullptr);
+                DXGI_FORMAT_UNKNOWN, f.bb12, D3D12_RESOURCE_STATE_PRESENT, nullptr, nullptr, &f.pass->buffers);
         }
     }
 }

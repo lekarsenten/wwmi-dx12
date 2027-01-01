@@ -1,6 +1,25 @@
 #pragma once
 #include <d3d12.h>
 #include <cstdint>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+#include <wrl/client.h>
+
+class RecordingBuffers {
+public:
+    using Resources = std::unordered_map<ID3D12Resource*, Microsoft::WRL::ComPtr<ID3D12Resource>>;
+
+    void Hold(ID3D12Resource* resource);
+    void Include(const RecordingBuffers& bundle);
+    void Executed(ID3D12CommandQueue* queue);
+    void Retire();
+
+private:
+    Resources held_;
+    std::mutex submit_mutex_;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12CommandQueue>> queues_;
+};
 
 void GpuProgressTick(ID3D12Device* dev, ID3D12CommandQueue* const* queues, unsigned n);
 // The last value signalled on every fenced queue; work submitted after it is covered by the next one.

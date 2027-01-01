@@ -13,12 +13,13 @@
 
 BufferRelocator g_buffer_reloc;
 
-bool BufferRelocator::Resolve(ID3D12Resource* orig, RelocBuf* out)
+bool BufferRelocator::Resolve(ID3D12Resource* orig, RelocBuf* out, RecordingBuffers* buffers)
 {
     if (!orig) return false;
     std::lock_guard<std::mutex> l(mtx_);
     auto it = reloc_.find(reinterpret_cast<uint64_t>(orig));
     if (it == reloc_.end() || !it->second.res || !it->second.va || !it->second.bytes) return false;
+    if (buffers) buffers->Hold(it->second.res);
     if (out) *out = it->second;
     return true;
 }
@@ -92,8 +93,8 @@ unsigned BufferRelocator::IdentityBytes(ID3D12Resource* res, unsigned current_by
     return (it != orig_bytes_.end()) ? it->second : current_bytes;
 }
 
-bool BufferRelocator::Ensure(command_list* cmd_list, ID3D12Resource* orig, unsigned orig_bytes, unsigned hash,
-    const BufResize& want, ID3D12Resource** out_res, uint64_t* out_va)
+bool BufferRelocator::Ensure(command_list* cmd_list, RecordingBuffers& buffers, ID3D12Resource* orig,
+    unsigned orig_bytes, unsigned hash, const BufResize& want, ID3D12Resource** out_res, uint64_t* out_va)
 {
     if (!cmd_list || !orig || !want.stride || !want.vertex_count) return false;
     // Their sizing rule: a whole number of records, never a partial one (CommandList.cpp:6314).
@@ -106,6 +107,7 @@ bool BufferRelocator::Ensure(command_list* cmd_list, ID3D12Resource* orig, unsig
         std::lock_guard<std::mutex> l(mtx_);
         auto it = reloc_.find(key);
         if (it != reloc_.end() && it->second.res && it->second.bytes >= need) {
+            buffers.Hold(it->second.res);
             *out_res = it->second.res;
             *out_va = it->second.va;
             RemovalPin::Refs(native, it->second.res, "relocated buffer");
@@ -127,6 +129,7 @@ bool BufferRelocator::Ensure(command_list* cmd_list, ID3D12Resource* orig, unsig
         return false;
     }
     ID3D12Resource* big = reinterpret_cast<ID3D12Resource*>(big_h.handle);
+    buffers.Hold(big);
     DevName(big, L"wwmi relocated buffer");
     VramLedger::Track(big, VramKind::EnlargedGameBuffer);
     MigotoPort::OwnBuffer(big);
@@ -134,6 +137,7 @@ bool BufferRelocator::Ensure(command_list* cmd_list, ID3D12Resource* orig, unsig
     // Seed it with the game's data. The tail past that is where the mod's extra vertices live, zeroed by D3D12.
     const uint64_t copy = (orig_bytes < need) ? orig_bytes : need;
     if (copy) {
+        buffers.Hold(orig);
         const resource src_h{ reinterpret_cast<uint64_t>(orig) };
         cmd_list->barrier(src_h, resource_usage::unordered_access, resource_usage::copy_source);
         MigotoPort::OwnedTransition(
@@ -150,6 +154,7 @@ bool BufferRelocator::Ensure(command_list* cmd_list, ID3D12Resource* orig, unsig
         std::lock_guard<std::mutex> l(mtx_);
         RelocBuf& slot = reloc_[key];
         if (slot.res && slot.bytes >= need) { // another thread relocated it meanwhile: theirs wins
+            buffers.Hold(slot.res);
             RetireLocked(RelocBuf{ big, va, need }); //   ours is retired, its seeding copy is already recorded
             *out_res = slot.res;
             *out_va = slot.va;

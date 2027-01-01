@@ -400,7 +400,8 @@ void ShapekeyResolver::ResolveU1(command_list* cmd_list, SkU0Ident& ck, ID3D12Re
             if (w1.bytes() > (uint64_t)rb_size) {
                 ID3D12Resource* big1 = nullptr;
                 uint64_t bva1 = 0;
-                if (g_buffer_reloc.Ensure(cmd_list, rb_res, rb_size, h1, w1, &big1, &bva1)) {
+                auto* block = g_command_lists.Block(cmd_list);
+                if (block && g_buffer_reloc.Ensure(cmd_list, block->buffers, rb_res, rb_size, h1, w1, &big1, &bva1)) {
                     pub1 = big1;
                     b1 = (unsigned)w1.bytes();
                 }
@@ -563,7 +564,9 @@ void ShapekeyResolver::Publish(command_list* cmd_list, uint64_t cs_hash, uint32_
                 if (want.bytes() > (uint64_t)cand_bytes) {
                     ID3D12Resource* big = nullptr;
                     uint64_t big_va = 0;
-                    if (g_buffer_reloc.Ensure(cmd_list, cand, cand_bytes, cand_hash, want, &big, &big_va)) {
+                    auto* block = g_command_lists.Block(cmd_list);
+                    if (block && g_buffer_reloc.Ensure(cmd_list, block->buffers, cand, cand_bytes, cand_hash, want,
+                            &big, &big_va)) {
                         pub_res = big;
                         pub_bytes = (unsigned)want.bytes();
                         pub_va = big_va;

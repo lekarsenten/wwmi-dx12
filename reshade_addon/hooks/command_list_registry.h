@@ -7,6 +7,7 @@
 #include <vector>
 #include <array>
 #include <cstdint>
+#include "../core/gpu_progress.h"
 #include "../core/set_life.h"
 #include "../instrumentation/profiler.h"
 
@@ -151,6 +152,7 @@ struct CmdBlock {
     uint64_t frame_end_gen = 0; // the recording a back-buffer-sized texture went to COMMON in: the game's frame end
     bool bypassed = false; // reset while A1 was on: this recording stays the game's own until the next reset
     ListPins<ModSet> mod_pins;
+    RecordingBuffers buffers;
     std::vector<UavNote>
         uav_recent; // most recent last; written by on_barrier, read at dispatch, both on the recording thread
 #ifdef WWMI_DEBUG
@@ -232,4 +234,5 @@ inline thread_local uint64_t t_list_resets = 0;
 void on_reset_command_list(reshade::api::command_list* cmd_list);
 void on_destroy_command_list(reshade::api::command_list* cmd_list);
 void on_close_command_list(reshade::api::command_list* cmd_list);
+void on_execute_secondary_command_list(reshade::api::command_list* parent, reshade::api::command_list* child);
 void on_execute_command_list(reshade::api::command_queue* queue, reshade::api::command_list* cmd_list);
