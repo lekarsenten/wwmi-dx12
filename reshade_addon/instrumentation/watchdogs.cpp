@@ -181,6 +181,7 @@ void Watchdogs::DumpDeviceRemoval(ID3D12Device* d3d, HRESULT rr)
                 (unsigned)pfhr);
         if (SUCCEEDED(pfhr) && pf.PageFaultVA) {
             logger::report("  DRED page fault VA=%llx", (unsigned long long)pf.PageFaultVA);
+            BufferHistory::Report(pf.PageFaultVA);
             auto walk = [](const char* label, const D3D12_DRED_ALLOCATION_NODE* head) {
                 int i = 0;
                 for (const D3D12_DRED_ALLOCATION_NODE* a = head; a && i < 32; a = a->pNext, ++i) {

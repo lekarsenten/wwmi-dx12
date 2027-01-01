@@ -47,7 +47,8 @@ void ResourceTracker::Add(uint64_t va, const ResInfo& info, uint64_t res)
 void ResourceTracker::ForgetAt(uint64_t va, uint64_t res)
 {
     std::lock_guard lock(mutex_);
-    at_va_.erase(va);
+    const auto current = at_va_.find(va);
+    if (current != at_va_.end() && reinterpret_cast<uint64_t>(current->second.res) == res) at_va_.erase(current);
     va_of_.erase(res);
 }
 
@@ -56,11 +57,12 @@ bool ResourceTracker::Forget(uint64_t res, uint64_t* va, uint32_t* size)
     std::lock_guard lock(mutex_);
     auto it = va_of_.find(res);
     if (it == va_of_.end()) return false;
-    if (va) *va = it->second;
     auto vi = at_va_.find(it->second);
-    if (size) *size = vi != at_va_.end() ? vi->second.size : 0;
-    at_va_.erase(it->second);
     va_of_.erase(it);
+    if (vi == at_va_.end() || reinterpret_cast<uint64_t>(vi->second.res) != res) return false;
+    if (va) *va = vi->first;
+    if (size) *size = vi->second.size;
+    at_va_.erase(vi);
     return true;
 }
 
@@ -115,7 +117,7 @@ bool ResourceTracker::InfoOf(uint64_t res, ResInfo* out) const
     auto vi = va_of_.find(res);
     if (vi == va_of_.end()) return false;
     auto ri = at_va_.find(vi->second);
-    if (ri == at_va_.end()) return false;
+    if (ri == at_va_.end() || reinterpret_cast<uint64_t>(ri->second.res) != res) return false;
     *out = ri->second;
     return true;
 }
@@ -275,10 +277,13 @@ void ForgetMeshesAt(uint64_t va, uint64_t bytes, const char* why)
     IbHash::ForgetRange(va, bytes);
 }
 
-bool on_copy_buffer_region(command_list*, resource, uint64_t, resource dest, uint64_t dest_offset, uint64_t size)
+bool on_copy_buffer_region(command_list* list, resource source, uint64_t, resource dest, uint64_t dest_offset, uint64_t size)
 {
     PROF(PROF_CopyBufRegion);
     if (!dest.handle || !size) return false;
+    if (list && source.handle && !g_addon.disabled)
+        g_command_lists.Block(list)->buffers.HoldCopy(reinterpret_cast<ID3D12Resource*>(dest.handle),
+            reinterpret_cast<ID3D12Resource*>(source.handle));
     if (const uint64_t va = reinterpret_cast<ID3D12Resource*>(dest.handle)->GetGPUVirtualAddress())
         ForgetMeshesAt(va + dest_offset, size, "the game copied other data there");
     return false;
@@ -286,11 +291,12 @@ bool on_copy_buffer_region(command_list*, resource, uint64_t, resource dest, uin
 
 void on_destroy_resource(device*, resource res)
 {
-    RemovalPin::OnDestroyResource(reinterpret_cast<const void*>(res.handle), "the game");
+    RemovalPin::OnDestroyResource(reinterpret_cast<const void*>(res.handle), "native destruction callback");
     uint64_t gone_va = 0;
     uint32_t gone_bytes = 0;
     // Recorded BEFORE it is forgotten: this is the only moment the handle is known to have been ours.
     if (g_resources.Forget(res.handle, &gone_va, &gone_bytes)) MorphDump::NoteResourceErased(res.handle);
+    BufferHistory::Released(res.handle, gone_va, gone_bytes);
     ForgetMeshesAt(gone_va, gone_bytes, "the buffer is destroyed");
     g_rt_rings.ForgetRange(gone_va, gone_bytes); // and the RT skin rings inside it
     if (gone_va && gone_bytes) g_recognition.ForgetSkinOutRange(gone_va, gone_bytes); // and the skin-cache outputs

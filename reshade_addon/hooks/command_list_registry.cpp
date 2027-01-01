@@ -332,6 +332,7 @@ void on_execute_command_list(command_queue* queue, command_list* cl)
     if (queue) {
         auto* nl = reinterpret_cast<ID3D12CommandList*>(cl->get_native());
         auto* nq = reinterpret_cast<ID3D12CommandQueue*>(queue->get_native());
+        BufferHistory::Submitted(g_command_lists.Block(cl)->buffers, native, nq);
         RemovalPin::OnExecute(g_addon.d3d12_device, nq, native, nl ? (int)nl->GetType() : -1,
             nq ? (int)nq->GetDesc().Type : -1, "ExecuteCommandLists");
     }

@@ -78,9 +78,9 @@ ID3D12GraphicsCommandList* EngineFrame::Pass::Begin()
         logger::report("PRESENTPASS: the GPU caught up; %u frame(s) of the present pass skipped", skipped);
         skipped = 0;
     }
+    buffers.Retire();
     if (FAILED(alloc[slot]->Reset())) return nullptr;
     if (FAILED(cl->Reset(alloc[slot].Get(), nullptr))) return nullptr;
-    buffers.Retire();
     RemovalPin::OnReset(cl.Get()); // a native Reset: ReShade's reset_command_list does not fire for it
     MigotoPort::ListBuffersForget(cl.Get());
     HotPath::GpuOwnListBegin(cl.Get());
@@ -102,10 +102,12 @@ HRESULT EngineFrame::Pass::Submit(ID3D12CommandQueue* game_queue)
         return E_INVALIDARG;
     }
     ID3D12CommandList* lists[] = { cl.Get() };
+    BufferHistory::Submitted(buffers, cl.Get(), game_queue);
     RemovalPin::OnExecute(g_addon.d3d12_device, game_queue, cl.Get(), (int)D3D12_COMMAND_LIST_TYPE_DIRECT,
         (int)game_queue->GetDesc().Type, "present-pass submit");
     game_queue->ExecuteCommandLists(1, lists);
     buffers.Executed(game_queue);
+    buffers.Retire();
     slot_fence[slot] = ++counter;
     const HRESULT signal_hr = game_queue->Signal(fence.Get(), slot_fence[slot]);
     if (FAILED(signal_hr)) {

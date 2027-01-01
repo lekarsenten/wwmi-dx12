@@ -29,6 +29,7 @@
 #include "../instrumentation/diag_gate.h" // DiagOnce -- COPY-WHAT, one line per destination
 #include "../core/log.h"
 #include "../core/d3d12_barrier.h"
+#include "../core/gpu_progress.h"
 #include "../instrumentation/removal_pin.h" // REMOVAL-PIN tally: the copies this file records on the game's list
 
 #include <algorithm>
@@ -304,7 +305,10 @@ bool ShimObjectForeign(void* object)
 static void ReadyForGameDraw(ID3D12GraphicsCommandList* cl, ID3D11Resource* res, D3D12_RESOURCE_STATES to)
 {
     WrapResource* w = AsWrapResource(res);
-    if (w && w->dx12 && OwnedBuffer(w->dx12)) OwnedTransition(cl, w->dx12, to);
+    if (!w || !w->dx12) return;
+    const auto& bridge = GetDx12Bridge();
+    if (bridge.cl == cl && bridge.buffers) bridge.buffers->Hold(w->dx12);
+    if (OwnedBuffer(w->dx12)) OwnedTransition(cl, w->dx12, to);
 }
 
 void STDMETHODCALLTYPE Dx12Context::VSSetShaderResources(UINT s, UINT n, ID3D11ShaderResourceView* const* v)
@@ -1028,6 +1032,7 @@ void STDMETHODCALLTYPE Dx12Context::CopyResource(ID3D11Resource* pDst, ID3D11Res
     if (d->dim == D3D11_RESOURCE_DIMENSION_BUFFER && s->dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
         part = BufferCopy(d, 0, s, 0, UINT64_MAX);
         if (!part.bytes) return;
+        if (b.buffers) b.buffers->HoldCopy(d->dx12, s->dx12);
         GpuBracket _gt(b.cl, GT_ShimCopyCs);
         cs = CopyBufferCs(b.cl, d, part.dst_off, s, part.src_off, part.bytes);
     }
@@ -1133,6 +1138,7 @@ void STDMETHODCALLTYPE Dx12Context::CopySubresourceRegion(ID3D11Resource* pDst, 
         const BufferCopy part(d, DstX, s, pSrcBox ? pSrcBox->left : 0,
             pSrcBox ? (UINT64)(pSrcBox->right - pSrcBox->left) : UINT64_MAX);
         if (!part.bytes) return;
+        if (b.buffers) b.buffers->HoldCopy(d->dx12, s->dx12);
         bool cs = false;
         {
             GpuBracket _gt(b.cl, GT_ShimCopyCs);

@@ -10,6 +10,70 @@
 #include <vector>
 #include "../addon/addon.h"
 #include "../core/gpu_progress.h"
+#include <array>
+
+namespace BufferHistory {
+namespace {
+struct Submission {
+    const void* list = nullptr;
+    const void* queue = nullptr;
+    uint64_t sequence = 0;
+};
+struct Release {
+    uint64_t handle, base, bytes;
+    ULONGLONG tick;
+    Submission last;
+};
+std::mutex mutex;
+std::array<Release, 4096> history{};
+std::array<std::pair<uint64_t, Submission>, 16384> recent{};
+uint64_t sequence = 0;
+size_t count = 0;
+
+auto& Slot(uint64_t handle)
+{
+    return recent[(handle >> 4) % recent.size()];
+}
+}
+
+void Submitted(const RecordingBuffers& buffers, const void* list, const void* queue)
+{
+    if (!g_debug || buffers.Held().empty()) return;
+    std::lock_guard lock(mutex);
+    const Submission submission{ list, queue, ++sequence };
+    for (const auto& entry : buffers.Held()) {
+        const auto handle = reinterpret_cast<uint64_t>(entry.first);
+        Slot(handle) = { handle, submission };
+    }
+}
+
+void Released(uint64_t handle, uint64_t base, uint64_t bytes)
+{
+    if (!base || !bytes) return;
+    std::lock_guard lock(mutex);
+    auto& slot = Slot(handle);
+    Release& release = history[count++ % history.size()];
+    release = { handle, base, bytes, GetTickCount64(), {} };
+    if (slot.first == handle) {
+        release.last = slot.second;
+        slot = {};
+    }
+}
+
+void Report(uint64_t address)
+{
+    std::lock_guard lock(mutex);
+    for (size_t age = 0; age < count && age < history.size(); ++age) {
+        const auto& release = history[(count - age - 1) % history.size()];
+        if (address < release.base || address - release.base >= release.bytes) continue;
+        logger::report("  Recent buffer release: resource=%llx base=%llx bytes=%llu offset=%llx age=%llu ms",
+            release.handle, release.base, release.bytes, address - release.base, GetTickCount64() - release.tick);
+        if (release.last.sequence)
+            logger::report("    Last observed buffer submission #%llu list=%p queue=%p",
+                release.last.sequence, release.last.list, release.last.queue);
+    }
+}
+}
 
 #ifdef WWMI_DEBUG
 namespace {

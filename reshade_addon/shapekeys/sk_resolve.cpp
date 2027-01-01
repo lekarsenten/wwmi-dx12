@@ -152,6 +152,7 @@ bool ShapekeyResolver::U0Record(command_list* cmd_list, uint64_t cs_hash, uint32
                         ri.is_buffer = true;
                         u_hit = true;
                         ck.geo = 2;
+                        g_command_lists.Block(cmd_list)->buffers.Hold(g);
                         RemovalPin::Refs(
                             reinterpret_cast<const void*>(cmd_list->get_native()), g, "u0 fitting live buffer");
                     } else {
@@ -375,6 +376,7 @@ void ShapekeyResolver::ResolveU1(command_list* cmd_list, SkU0Ident& ck, ID3D12Re
             uint64_t va = 0;
             if (g_resources.VaOf(reinterpret_cast<uint64_t>(ir), &va)) {
                 rb_res = ir;
+                g_command_lists.Block(cmd_list)->buffers.Hold(ir);
                 rb_size = ib;
                 rb_va = va;
                 live1 = va;

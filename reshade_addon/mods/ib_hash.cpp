@@ -562,7 +562,9 @@ void ForgetRange(uint64_t va, uint64_t bytes)
 void DrainQueue()
 {
     if (g_inflight) {
-        if (g_recorded || !g_fence || g_fence->GetCompletedValue() < g_inflight_fv)
+        if (g_recorded || !g_fence) return;
+        const UINT64 completed = g_fence->GetCompletedValue();
+        if (completed == UINT64_MAX || completed < g_inflight_fv)
             return; // still computing -- check next present
         void* p = nullptr;
         D3D12_RANGE rr = { 0, (SIZE_T)OutBytes(g_inflight_slices) };

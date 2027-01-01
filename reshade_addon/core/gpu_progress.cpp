@@ -27,15 +27,40 @@ struct BufferQueue {
     std::vector<BufferRefs> pending;
     std::deque<BufferBatch> submitted;
 };
-std::unordered_map<ID3D12CommandQueue*, BufferQueue> g_buffer_queues;
+struct BufferRetirement {
+    std::mutex mutex;
+    std::unordered_map<ID3D12CommandQueue*, BufferQueue> queues;
+};
 
-void PollBuffers(ID3D12Device* dev, std::vector<BufferBatch>& completed, std::vector<BufferQueue>& idle)
+BufferRetirement& Retirement()
 {
-    for (auto it = g_buffer_queues.begin(); it != g_buffer_queues.end();) {
+    static auto* state = new BufferRetirement;
+    return *state;
+}
+
+bool PollBuffers(bool draining)
+{
+    std::vector<BufferBatch> completed;
+    std::vector<BufferQueue> idle;
+    auto& state = Retirement();
+    std::lock_guard lock(state.mutex);
+    for (auto it = state.queues.begin(); it != state.queues.end();) {
         auto& entry = it->second;
-        if (!entry.fence && FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&entry.fence)))) {
-            ++it;
-            continue;
+        if (!entry.fence || draining) {
+            Microsoft::WRL::ComPtr<ID3D12Device> device;
+            if (FAILED(entry.queue->GetDevice(IID_PPV_ARGS(&device)))) {
+                ++it;
+                continue;
+            }
+            if (FAILED(device->GetDeviceRemovedReason())) {
+                idle.push_back(std::move(entry));
+                it = state.queues.erase(it);
+                continue;
+            }
+            if (!entry.fence && FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&entry.fence)))) {
+                ++it;
+                continue;
+            }
         }
         if (!entry.pending.empty()) {
             const uint64_t value = entry.next++;
@@ -49,17 +74,39 @@ void PollBuffers(ID3D12Device* dev, std::vector<BufferBatch>& completed, std::ve
         }
         if (entry.pending.empty() && entry.submitted.empty()) {
             idle.push_back(std::move(entry));
-            it = g_buffer_queues.erase(it);
+            it = state.queues.erase(it);
         } else {
             ++it;
         }
     }
+    return state.queues.empty();
 }
 } // namespace
+
+bool DrainRecordingBuffers(uint32_t timeout_ms)
+{
+    const ULONGLONG start = GetTickCount64();
+    while (!PollBuffers(true)) {
+        if (GetTickCount64() - start >= timeout_ms) return false;
+        Sleep(1);
+    }
+    return true;
+}
+
+RecordingBuffers::~RecordingBuffers()
+{
+    Retire();
+}
 
 void RecordingBuffers::Hold(ID3D12Resource* resource)
 {
     if (resource) held_.try_emplace(resource, resource);
+}
+
+void RecordingBuffers::HoldCopy(ID3D12Resource* destination, ID3D12Resource* source)
+{
+    Hold(source);
+    Hold(destination);
 }
 
 void RecordingBuffers::Include(const RecordingBuffers& bundle)
@@ -85,9 +132,10 @@ void RecordingBuffers::Retire()
     auto resources = std::make_shared<Resources>();
     resources->swap(held_);
     {
-        std::lock_guard lock(g_mtx);
+        auto& state = Retirement();
+        std::lock_guard lock(state.mutex);
         for (const auto& queue : queues_) {
-            auto& entry = g_buffer_queues[queue.Get()];
+            auto& entry = state.queues[queue.Get()];
             if (!entry.queue) entry.queue = queue;
             entry.pending.push_back(resources);
         }
@@ -98,10 +146,8 @@ void RecordingBuffers::Retire()
 void GpuProgressTick(ID3D12Device* dev, ID3D12CommandQueue* const* queues, unsigned n)
 {
     if (!dev) return;
-    std::vector<BufferBatch> completed;
-    std::vector<BufferQueue> idle;
+    PollBuffers(false);
     std::lock_guard<std::mutex> l(g_mtx);
-    PollBuffers(dev, completed, idle);
     for (unsigned i = 0; i < n; ++i) {
         ID3D12CommandQueue* q = queues[i];
         if (!q) continue;
@@ -121,6 +167,7 @@ void GpuProgressTick(ID3D12Device* dev, ID3D12CommandQueue* const* queues, unsig
     uint64_t done = UINT64_MAX;
     for (const QueueFence& f : g_fences) {
         const uint64_t c = f.fence->GetCompletedValue();
+        if (c == UINT64_MAX) return;
         if (c < done) done = c;
     }
     g_done.store(done, std::memory_order_release);

@@ -1,5 +1,6 @@
 // The per-instance store: what a shapekey dispatch publishes for its instance's draw. See sk_internal.h.
 #include "sk_internal.h"
+#include "../hooks/command_list_registry.h"
 #include "../instrumentation/profiler.h" // ProfGpuWork -- this file's GPU copies, for the performance report's work rows
 #include "../instrumentation/removal_pin.h"
 #include "../migoto/dx12_pipeline.h"
@@ -167,6 +168,9 @@ uint8_t ShapekeyStore::ZeroBinding(const std::wstring& ns, ID3D12Resource* inst,
     if (!src) return 3;
     {
         const resource dst{ reinterpret_cast<uint64_t>(b.res) };
+        auto& buffers = g_command_lists.Block(cmd_list)->buffers;
+        buffers.Hold(src);
+        buffers.Hold(b.res);
         const resource zsrc{ reinterpret_cast<uint64_t>(src) };
         const bool owned = MigotoPort::OwnedBuffer(b.res);
         if (owned)
@@ -313,6 +317,9 @@ void ShapekeyStore::SnapshotCb0(reshade::api::command_list* cmd_list, const std:
     }
 
     const resource snap_h{ reinterpret_cast<uint64_t>(snap) };
+    auto& buffers = g_command_lists.Block(cmd_list)->buffers;
+    buffers.Hold(src);
+    buffers.Hold(snap);
     const resource src_h{ reinterpret_cast<uint64_t>(src) };
     cmd_list->copy_buffer_region(src_h, off, snap_h, 0, bytes);
     ProfGpuWork(PGW_SkCopy, bytes);

@@ -42,6 +42,13 @@ namespace reshade::api {
 struct command_list;
 }
 
+class RecordingBuffers;
+namespace BufferHistory {
+void Submitted(const RecordingBuffers& buffers, const void* list, const void* queue);
+void Released(uint64_t handle, uint64_t base, uint64_t bytes);
+void Report(uint64_t address);
+}
+
 namespace RemovalPin {
 inline std::atomic<bool> g_device_removed{ false };
 #ifdef WWMI_DEBUG

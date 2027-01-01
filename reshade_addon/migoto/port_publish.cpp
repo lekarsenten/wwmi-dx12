@@ -181,7 +181,7 @@ void PushGameVertexBuffer(unsigned slot, ID3D12Resource* res, unsigned long long
     MigotoPort::WrapBuffer* w = slots->Get(slot);
     if (w->dx12 != res) w->heap_type = (D3D12_HEAP_TYPE)0;
     w->foreign = true;
-    w->dx12 = res;
+    MigotoPort::BindSlot(w->dx12, res);
     if (!res) {
         w->gpu_va = 0;
         MigotoPort::BindSlot(st.vb[slot], (ID3D11Buffer*)nullptr);
@@ -222,7 +222,7 @@ void PushGameIndexBuffer(ID3D12Resource* res, unsigned long long gpu_va_base, un
     if (!w) w = new MigotoPort::WrapBuffer();
     if (w->dx12 != res) w->heap_type = (D3D12_HEAP_TYPE)0; // foreign, as the VB wrapper above
     w->foreign = true;
-    w->dx12 = res;
+    MigotoPort::BindSlot(w->dx12, res);
     if (!res) {
         w->gpu_va = 0;
         MigotoPort::BindSlot(st.ib, (ID3D11Buffer*)nullptr);

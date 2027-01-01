@@ -67,7 +67,6 @@ void BufferRelocator::Sweep(reshade::api::device* dev)
             orig_bytes_.erase(reinterpret_cast<uint64_t>(b.res));
         }
         MigotoPort::DisownBuffer(b.res);
-        RemovalPin::OnDestroyResource(b.res, "our relocation sweep");
         if (dev)
             dev->destroy_resource(resource{ reinterpret_cast<uint64_t>(b.res) });
         else
