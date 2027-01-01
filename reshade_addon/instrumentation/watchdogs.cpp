@@ -174,12 +174,10 @@ void Watchdogs::DumpDeviceRemoval(ID3D12Device* d3d, HRESULT rr)
                                          "wwmi_dx12.ini (overlay A2) records it from the next start");
         D3D12_DRED_PAGE_FAULT_OUTPUT pf{};
         const HRESULT pfhr = dred->GetPageFaultAllocationOutput(&pf);
-        if (FAILED(pfhr) || !pf.PageFaultVA)
-            logger::report(
-                "  DRED page fault: none (hr=%08x VA=0) -- a HUNG without a fault is a wait that never completes "
-                "or a shader that never ends",
-                (unsigned)pfhr);
-        if (SUCCEEDED(pfhr) && pf.PageFaultVA) {
+        if (FAILED(pfhr) || !pf.PageFaultVA) {
+            logger::report("  DRED page fault address unavailable (hr=%08x)", (unsigned)pfhr);
+            BufferHistory::Report(0);
+        } else {
             logger::report("  DRED page fault VA=%llx", (unsigned long long)pf.PageFaultVA);
             BufferHistory::Report(pf.PageFaultVA);
             auto walk = [](const char* label, const D3D12_DRED_ALLOCATION_NODE* head) {
@@ -199,7 +197,8 @@ void Watchdogs::DumpDeviceRemoval(ID3D12Device* d3d, HRESULT rr)
         }
         dred->Release();
     } else {
-        logger::report("  DRED: interface unavailable -- reason code only");
+        logger::report("  DRED: interface unavailable");
+        BufferHistory::Report(0);
     }
 }
 

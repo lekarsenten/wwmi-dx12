@@ -30,6 +30,7 @@ std::array<std::pair<uint64_t, Submission>, 16384> recent{};
 uint64_t sequence = 0;
 size_t count = 0;
 
+// Direct-mapped: a collision drops the older submission. Released checks the full handle before using it.
 auto& Slot(uint64_t handle)
 {
     return recent[(handle >> 4) % recent.size()];
@@ -62,12 +63,29 @@ void Released(uint64_t handle, uint64_t base, uint64_t bytes)
 
 void Report(uint64_t address)
 {
-    std::lock_guard lock(mutex);
-    for (size_t age = 0; age < count && age < history.size(); ++age) {
-        const auto& release = history[(count - age - 1) % history.size()];
-        if (address < release.base || address - release.base >= release.bytes) continue;
-        logger::report("  Recent buffer release: resource=%llx base=%llx bytes=%llu offset=%llx age=%llu ms",
-            release.handle, release.base, release.bytes, address - release.base, GetTickCount64() - release.tick);
+    std::array<Release, 12> matches{};
+    size_t used = 0;
+    size_t retained = 0;
+    {
+        std::lock_guard lock(mutex);
+        retained = (std::min)(count, history.size());
+        for (size_t age = 0; address && age < retained && used < matches.size(); ++age) {
+            const auto& release = history[(count - age - 1) % history.size()];
+            if (address < release.base || address - release.base >= release.bytes) continue;
+            if (std::any_of(matches.begin(), matches.begin() + used,
+                    [&](const Release& prior) { return prior.handle == release.handle; })) continue;
+            matches[used++] = release;
+        }
+    }
+    if (!address) {
+        logger::report("  Buffer history: %zu releases retained, no fault address to match", retained);
+        return;
+    }
+    const auto now = GetTickCount64();
+    for (size_t index = 0; index < used; ++index) {
+        const auto& release = matches[index];
+        logger::report("  Buffer candidate: resource=%llx base=%llx bytes=%llu offset=%llx sinceDestruction=%llu ms",
+            release.handle, release.base, release.bytes, address - release.base, now - release.tick);
         if (release.last.sequence)
             logger::report("    Last observed buffer submission #%llu list=%p queue=%p",
                 release.last.sequence, release.last.list, release.last.queue);

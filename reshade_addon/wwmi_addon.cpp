@@ -89,9 +89,8 @@ static void StopWorkers()
     g_tex_replace.Stop();
 }
 
-static void DrainBuffers()
+static void DrainRetiredBuffers()
 {
-    g_command_lists.ForEach([](CmdBlock& block) { block.buffers.Retire(); });
     if (!DrainRecordingBuffers(2000))
         logger::report("Buffer retirement timed out during shutdown, keeping outstanding GPU references");
 }
@@ -100,7 +99,7 @@ static void on_destroy_device(device*)
 {
     g_watchdogs.Stop();
     StopWorkers();
-    DrainBuffers();
+    DrainRetiredBuffers();
     PortApi::SaveSettingsOnExit();
 }
 
@@ -574,7 +573,7 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
     g_watchdogs.Stop(); // no thread of this DLL may outlive its mapping
     DebugPipe::Shutdown();
     StopWorkers();
-    DrainBuffers();
     CrashHandler::Uninstall(); // the process's previous filter comes back before this code is unmapped
     reshade::unregister_addon(addon_module);
+    DrainRetiredBuffers();
 }
